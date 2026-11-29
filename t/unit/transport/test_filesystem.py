@@ -413,6 +413,16 @@ class test_FilesystemFanout(WithJanitorMixin):
         self.consume_channel.queue_unbind(q.name, exchange.name, "k")
         assert not any(m[2] == q.name for m in table)
 
+    def test_queue_unbind_trims_in_memory_table_none_routing_key(self):
+        self.consume_channel.exchange_declare("unbind_none_ex", "direct")
+        self.consume_channel.queue_bind("unbind_none_q", "unbind_none_ex", None)
+        table = self.consume_channel.state.exchanges["unbind_none_ex"]["table"]
+        assert any(m[2] == "unbind_none_q" for m in table)
+        self.consume_channel.queue_unbind(
+            "unbind_none_q", "unbind_none_ex", None)
+        assert not any(m[2] == "unbind_none_q" for m in table)
+        assert self.producer_channel.get_table("unbind_none_ex") == []
+
     def test_queue_unbind_without_exchange_file(self):
         self.consume_channel.queue_unbind("q", "unbind_never_bound", "rk")
 
