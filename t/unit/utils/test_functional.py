@@ -138,6 +138,19 @@ class test_LRUCache:
         assert list(x.keys()) == ['a', 'b']
         assert y.popitem(last=False) == ('b', 2)
 
+    def test_copy_module(self):
+        import copy
+        x = LRUCache(limit=2)
+        x.update(a=1, b=2)
+        y = copy.copy(x)
+        assert isinstance(y, LRUCache)
+        assert y.limit == 2
+        assert y.mutex is not x.mutex
+        assert y.data is not x.data
+        y['c'] = 3
+        assert list(y.keys()) == ['b', 'c']
+        assert list(x.keys()) == ['a', 'b']
+
     def test_or(self):
         x = LRUCache(limit=2)
         x.update(a=1, b=2)

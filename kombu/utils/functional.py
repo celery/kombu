@@ -80,6 +80,10 @@ class LRUCache(UserDict):
             c.data.update(self.data)
             return c
 
+    # UserDict.__copy__ copies __dict__, so copy.copy() would share the
+    # lock with the original.
+    __copy__ = copy
+
     # The UserDict operators would build the result as ``LRUCache(dict)``,
     # putting the dict in ``limit``, and ``|=`` would skip eviction.
     def __or__(self, other):
