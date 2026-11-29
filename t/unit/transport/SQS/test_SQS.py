@@ -864,6 +864,28 @@ class test_Channel:
         )
         assert result == 0
 
+        # ReceiveMessage times out or returns 5xx (returns [])
+        result = self.channel._on_messages_ready(
+            self.queue_name, self.queue_name, []
+        )
+        assert result == 0
+
+        result = self.channel._on_messages_ready(
+            self.queue_name, self.queue_name, None
+        )
+        assert result == 0
+
+    def test_on_messages_ready_after_receive_timeout(self):
+        # What _on_list_ready() returns for a ReceiveMessage that timed out (#2854).
+        from kombu.asynchronous.aws.connection import AsyncAWSQueryConnection
+        conn = AsyncAWSQueryConnection.__new__(AsyncAWSQueryConnection)
+        conn.sqs_connection = Mock()
+        messages = conn._on_list_ready(None, [], 'ReceiveMessage', Mock(status=599))
+        assert messages == []
+        assert self.channel._on_messages_ready(
+            self.queue_name, self.queue_name, messages
+        ) == 0
+
     @pytest.fixture
     def release_through_mock(self):
         """Release through the mocked sqs() client, not a new boto client."""
@@ -1982,6 +2004,71 @@ class test_Channel:
 
         assert channel.qos._dirty == {'test_message_id'}
 
+    @pytest.mark.parametrize(
+        'task_name, receive_count, requeued, visibility_timeout', [
+            # The backoff delay of the second receive replaces the requeue.
+            ('svc.tasks.tasks.task1', '2', False, 20),
+            # No backoff delay for a seventh receive: requeued as before.
+            ('svc.tasks.tasks.task1', '7', True, 10),
+            # Not a backoff task: requeued as before.
+            ('svc.tasks.tasks.task2', '2', True, 10),
+        ])
+    def test_basic_reject_with_requeue_on_backoff_queue(
+            self, task_name, receive_count, requeued, visibility_timeout):
+        """A requeue on a backoff queue changes the visibility once (#1824)."""
+        queue_url = example_predefined_queues['queue-1']['url']
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        channel = connection.channel()
+        channel.basic_qos(0, 1, False)
+        message = channel.Message({
+            'body': 'COPY_PROBE_123',
+            'headers': {'task': task_name},
+            'properties': {
+                'delivery_tag': 'RECEIPT_HANDLE',
+                'delivery_info': {
+                    'exchange': '',
+                    'routing_key': 'queue-1',
+                    'sqs_queue': queue_url,
+                    'sqs_message': {
+                        'ReceiptHandle': 'RECEIPT_HANDLE',
+                        'Attributes': {
+                            'ApproximateReceiveCount': receive_count,
+                        },
+                    },
+                },
+            },
+        }, channel=channel)
+        channel.qos.append(message, 'RECEIPT_HANDLE')
+        client = Mock()
+        channel.sqs = Mock(return_value=client)
+        put_delivery_info = []
+        put = channel._put
+
+        def record_put(queue, payload, **kwargs):
+            put_delivery_info.append(
+                dict(payload['properties']['delivery_info']))
+            return put(queue, payload, **kwargs)
+
+        channel._put = record_put
+
+        message.reject(requeue=True)
+
+        # SQS refuses a second change once the first made it visible.
+        client.change_message_visibility.assert_called_once_with(
+            QueueUrl=queue_url, ReceiptHandle='RECEIPT_HANDLE',
+            VisibilityTimeout=visibility_timeout)
+        client.send_message.assert_not_called()
+        client.delete_message.assert_not_called()
+        assert len(put_delivery_info) == (1 if requeued else 0)
+        for delivery_info in put_delivery_info:
+            # Restored without the SQS info, which stays on the delivery.
+            assert 'sqs_message' not in delivery_info
+            assert 'sqs_queue' not in delivery_info
+        assert message.delivery_info['sqs_queue'] == queue_url
+        assert channel.qos.can_consume()
+
     def test_is_backoff_task(self, reject_channel):
         channel, message = reject_channel
         message.headers = {'task': 'svc.tasks.tasks.task1'}
@@ -1994,6 +2081,22 @@ class test_Channel:
         assert not channel.qos.is_backoff_task('test_message_id')
 
         assert not channel.qos.is_backoff_task('unknown')
+
+    def test_has_backoff_delay(self, reject_channel):
+        channel, message = reject_channel
+        attributes = message.properties['delivery_info']['sqs_message'][
+            'Attributes']
+        message.headers = {'task': 'svc.tasks.tasks.task1'}
+        assert channel.qos._has_backoff_delay('test_message_id')
+
+        attributes['ApproximateReceiveCount'] = 7
+        assert not channel.qos._has_backoff_delay('test_message_id')
+
+        del attributes['ApproximateReceiveCount']
+        assert not channel.qos._has_backoff_delay('test_message_id')
+
+        message.headers = {'task': 'svc.tasks.tasks.task2'}
+        assert not channel.qos._has_backoff_delay('test_message_id')
 
     def test_is_backoff_task_without_backoff_config(self, reject_channel):
         channel, message = reject_channel
