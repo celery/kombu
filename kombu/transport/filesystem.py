@@ -342,7 +342,7 @@ class Channel(virtual.Channel):
             pass
         else:
             table[:] = [m for m in table
-                        if (m[0], m[2]) != (routing_key or '', queue)]
+                        if (m[0] or '', m[2]) != (routing_key or '', queue)]
         self._remove_binding(exchange, routing_key, queue)
 
     def _delete(self, queue, exchange, routing_key, pattern, *args, **kwargs):
