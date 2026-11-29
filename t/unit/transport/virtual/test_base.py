@@ -352,17 +352,20 @@ class test_Channel:
         assert c.get_table('e') == [('k', None, 'q2')]
 
     def test_queue_delete_redeclare_rebind_keeps_single_entry(self):
+        # The memory transport's state is shared between tests, so use
+        # names no other test uses and only look at this exchange.
         c = memory_client().channel()
-        c.exchange_declare('e', 'direct')
-        c.queue_declare('q')
-        c.queue_bind('q', 'e', 'k')
+        e, q = 'redeclare_rebind_e', 'redeclare_rebind_q'
+        c.exchange_declare(e, 'direct')
+        c.queue_declare(q)
+        c.queue_bind(q, e, 'k')
 
-        c.queue_delete('q')
-        c.queue_declare('q')
-        c.queue_bind('q', 'e', 'k')
+        c.queue_delete(q)
+        c.queue_declare(q)
+        c.queue_bind(q, e, 'k')
 
-        assert c.get_table('e') == [('k', None, 'q')]
-        assert list(c.list_bindings()) == [('q', 'e', 'k')]
+        assert c.get_table(e) == [('k', None, q)]
+        assert [b for b in c.list_bindings() if b[1] == e] == [(q, e, 'k')]
 
     def test_exchange_delete__deletes_all_bound_queues(self):
         c = self.channel
