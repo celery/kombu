@@ -305,6 +305,11 @@ class QoS(virtual.QoS):
     """Quality of Service guarantees implementation for SQS."""
 
     def reject(self, delivery_tag, requeue=False):
+        if requeue and self._has_backoff_delay(delivery_tag):
+            # The backoff policy makes the message visible again. Requeueing
+            # it too would change its visibility twice, and SQS refuses the
+            # second change once the first has made it visible.
+            requeue = False
         super().reject(delivery_tag, requeue=requeue)
         routing_key, message, backoff_tasks, backoff_policy = \
             self._extract_backoff_policy_configuration_and_message(
@@ -334,6 +339,20 @@ class QoS(virtual.QoS):
         if not (routing_key and message and backoff_tasks and backoff_policy):
             return False
         return (message.headers or {}).get('task') in backoff_tasks
+
+    def _has_backoff_delay(self, delivery_tag):
+        """Return True if the backoff policy delays this delivery's retry."""
+        if not self.is_backoff_task(delivery_tag):
+            return False
+        backoff_policy = \
+            self._extract_backoff_policy_configuration_and_message(
+                delivery_tag)[3]
+        try:
+            _, number_of_retries = \
+                self.extract_task_name_and_number_of_retries(delivery_tag)
+        except KeyError:
+            return False
+        return backoff_policy.get(number_of_retries) is not None
 
     def apply_backoff_policy(self, routing_key, delivery_tag,
                              backoff_policy, backoff_tasks):
@@ -950,10 +969,16 @@ class Channel(virtual.Channel):
 
     def _restore(self, message,
                  unwanted_delivery_info=('sqs_message', 'sqs_queue')):
-        for unwanted_key in unwanted_delivery_info:
-            # Remove objects that aren't JSON serializable (Issue #1108).
-            message.delivery_info.pop(unwanted_key, None)
-        return super()._restore(message)
+        # Remove objects that aren't JSON serializable (Issue #1108), but
+        # only while the message is restored: a requeued message is still
+        # delivered, and the backoff policy reads them right after.
+        delivery_info = message.delivery_info
+        removed = {key: delivery_info.pop(key)
+                   for key in unwanted_delivery_info if key in delivery_info}
+        try:
+            return super()._restore(message)
+        finally:
+            delivery_info.update(removed)
 
     def basic_ack(self, delivery_tag, multiple=False):
         try:
