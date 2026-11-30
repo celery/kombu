@@ -2440,8 +2440,9 @@ class test_Channel:
         })
         channel = connection.channel()
         sqs = SQS_Channel_sqs.__get__(channel, SQS.Channel)
-        channel.sts_expiration = datetime.now(timezone.utc) - timedelta(days=1)
         queue_name = 'queue-1'
+        channel._sts_expirations[queue_name] = (
+            datetime.now(timezone.utc) - timedelta(days=1))
 
         mock_generate_sts_session_token = Mock()
         mock_new_sqs_client = Mock()
@@ -2474,8 +2475,9 @@ class test_Channel:
         })
         channel = connection.channel()
         sqs = SQS_Channel_sqs.__get__(channel, SQS.Channel)
-        channel.sts_expiration = datetime.now(timezone.utc) - timedelta(days=1)
         queue_name = 'queue-1'
+        channel._sts_expirations[queue_name] = (
+            datetime.now(timezone.utc) - timedelta(days=1))
 
         mock_generate_sts_session_token = Mock()
         mock_new_sqs_client = Mock()
@@ -2509,8 +2511,10 @@ class test_Channel:
             'sts_role_arn': 'test::arn'
         })
         channel = connection.channel()
-        channel.sts_expiration = datetime.now(timezone.utc) + timedelta(days=1)
+        sqs = SQS_Channel_sqs.__get__(channel, SQS.Channel)
         queue_name = 'queue-1'
+        channel._sts_expirations[queue_name] = (
+            datetime.now(timezone.utc) + timedelta(days=1))
 
         mock_generate_sts_session_token = Mock()
         mock_new_sqs_client = Mock()
@@ -2528,10 +2532,11 @@ class test_Channel:
         channel.generate_sts_session_token = mock_generate_sts_session_token
 
         # Act
-        channel.sqs(queue=queue_name)
+        result = sqs(queue=queue_name)
 
         # Assert
         mock_generate_sts_session_token.assert_not_called()
+        assert result == 'mock_client'
 
     def test_sts_session_with_multiple_predefined_queues(self):
         connection = Connection(transport=SQS.Transport, transport_options={
@@ -2563,6 +2568,46 @@ class test_Channel:
         # Assert
         assert mock_generate_sts_session_token.call_count == 2
         assert mock_new_sqs_client.call_count == 2
+
+    def test_sts_session_expired_with_multiple_predefined_queues(
+        self, freezer
+    ):
+        # Arrange
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+            'sts_role_arn': 'test::arn'
+        })
+        channel = connection.channel()
+        sqs = SQS_Channel_sqs.__get__(channel, SQS.Channel)
+        expirations = {}
+
+        def generate_sts_session_token(role_arn, token_expiry_seconds):
+            key = f'key-{len(expirations)}'
+            expirations[key] = datetime.now(timezone.utc) + timedelta(
+                seconds=token_expiry_seconds)
+            return {
+                'Expiration': expirations[key],
+                'SessionToken': 'token',
+                'AccessKeyId': key,
+                'SecretAccessKey': 'secret'
+            }
+
+        channel.generate_sts_session_token = generate_sts_session_token
+        # Each client is the credentials it was created with.
+        channel.new_sqs_client = lambda **kwargs: kwargs
+
+        sqs(queue='queue-1')
+        sqs(queue='queue-2')
+        freezer.tick(timedelta(seconds=901))
+        sqs(queue='queue-1')
+
+        # Act
+        client = sqs(queue='queue-2')
+
+        # Assert
+        assert expirations[client['access_key_id']] > datetime.now(timezone.utc)
+        assert sqs(queue='queue-1') is not client
+        assert len(expirations) == 4
 
     def test_message_attribute(self):
         message = 'my test message'
