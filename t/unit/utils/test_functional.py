@@ -215,6 +215,47 @@ class test_LRUCache:
         c.incr('a')
         assert c['a'] == '2'
 
+    def test_incr_non_integer_keeps_key(self):
+        c = LRUCache()
+        c['a'] = 'abc'
+        with pytest.raises(ValueError):
+            c.incr('a')
+        assert c['a'] == 'abc'
+
+    def test_incr_missing_key(self):
+        with pytest.raises(KeyError):
+            LRUCache().incr('a')
+
+    def test_incr_is_a_use(self):
+        x = LRUCache(limit=2)
+        x['a'], x['b'] = '1', '1'
+        x.incr('a')
+        x['c'] = '1'
+        assert list(x.keys()) == ['a', 'c']
+
+    @pytest.mark.parametrize('limit', [-1, -5])
+    def test_negative_limit_raises(self, limit):
+        # used to fail later with a bare StopIteration from an insert
+        with pytest.raises(ValueError, match='non-negative'):
+            LRUCache(limit)
+
+    @pytest.mark.parametrize('limit', [None, 0])
+    def test_no_limit(self, limit):
+        x = LRUCache(limit)
+        for i in range(5):
+            x[i] = i
+        x.update({i: i for i in range(5, 10)})
+        assert len(x) == 10
+
+    def test_update_from_another_lrucache(self):
+        # reading the other cache with x[key] reorders it; this used to
+        # raise "OrderedDict mutated during iteration".
+        src = LRUCache(limit=3)
+        src['a'], src['b'], src['c'] = 1, 2, 3
+        x = LRUCache(limit=3)
+        x.update(src)
+        assert list(x.items()) == [('a', 1), ('b', 2), ('c', 3)]
+
 
 def test_memoize():
     counter = count(1)

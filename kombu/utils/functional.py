@@ -54,6 +54,12 @@ class LRUCache(UserDict):
     """
 
     def __init__(self, limit=None):
+        # A negative limit made every insert try to evict from an empty
+        # cache (a bare StopIteration from __setitem__, KeyError from
+        # update). None and 0 still mean "no limit".
+        if limit is not None and limit < 0:
+            raise ValueError(
+                f'limit must be non-negative or None, got {limit!r}')
         self.limit = limit
         self.mutex = threading.RLock()
         self.data = OrderedDict()
@@ -162,7 +168,9 @@ class LRUCache(UserDict):
         with self.mutex:
             # this acts as memcached does- store as a string, but return a
             # integer as long as it exists and we can cast it
-            newval = int(self.data.pop(key)) + delta
+            # Read before writing: popping first lost the key when the
+            # value could not be cast to an int.
+            newval = int(self.data[key]) + delta
             self[key] = str(newval)
             return newval
 
