@@ -76,6 +76,8 @@ class SimpleBase:
                 remaining = timeout - elapsed
 
     def get_nowait(self):
+        if self.buffer:
+            return self.buffer.popleft()
         m = self.queue.get(no_ack=self.no_ack, accept=self.consumer.accept)
         if not m:
             raise self.Empty()
