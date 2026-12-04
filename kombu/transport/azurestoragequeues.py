@@ -134,7 +134,7 @@ class Channel(virtual.Channel):
 
     def _delete(self, queue, *args, **kwargs):
         """Delete queue by name."""
-        queue_name = self.entity_name(queue)
+        queue_name = self.entity_name(self.queue_name_prefix + queue)
         self._queue_name_cache.pop(queue_name, None)
         self.queue_service.delete_queue(queue_name)
 
@@ -168,7 +168,7 @@ class Channel(virtual.Channel):
     def _purge(self, queue):
         """Delete all current messages in a queue."""
         q = self._ensure_queue(queue)
-        n = self._size(q.queue_name)
+        n = self._size(queue)
         q.clear_messages()
         return n
 
