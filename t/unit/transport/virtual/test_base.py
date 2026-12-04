@@ -250,6 +250,17 @@ class test_Channel:
     def test_queue_unbind_interface(self):
         self.channel.queue_unbind('dest', 'ex', 'key')
 
+    @pytest.mark.parametrize('exchange', [None, ''])
+    def test_queue_unbind_default_exchange(self, exchange):
+        c = self.channel
+        c.exchange_declare('amq.direct', 'direct')
+        c.queue_declare('q')
+        c.queue_bind('q', routing_key='r')
+        assert c.get_table('amq.direct')
+        c.queue_unbind('q', exchange, routing_key='r')
+        assert not c.get_table('amq.direct')
+        assert not c.state.bindings
+
     def test_management(self):
         m = self.channel.connection.client.get_manager()
         assert m
@@ -326,6 +337,49 @@ class test_Channel:
         c.queue_delete(n, if_empty=True)
         assert not c.state.has_binding(n, n, n)
         assert n in c.purged
+
+    def test_queue_delete__removes_routing_table_entries(self):
+        c = self.channel
+        c._delete = Mock(name='_delete')
+        c.exchange_declare('e', 'direct')
+        c.queue_declare('q1')
+        c.queue_declare('q2')
+        c.queue_bind('q1', 'e', 'k')
+        c.queue_bind('q2', 'e', 'k')
+
+        c.queue_delete('q1')
+
+        assert c.get_table('e') == [('k', None, 'q2')]
+
+    def test_queue_delete_redeclare_rebind_keeps_single_entry(self):
+        # The memory transport's state is shared between tests, so use
+        # names no other test uses and only look at this exchange.
+        c = memory_client().channel()
+        e, q = 'redeclare_rebind_e', 'redeclare_rebind_q'
+        c.exchange_declare(e, 'direct')
+        c.queue_declare(q)
+        c.queue_bind(q, e, 'k')
+
+        c.queue_delete(q)
+        c.queue_declare(q)
+        c.queue_bind(q, e, 'k')
+
+        assert c.get_table(e) == [('k', None, q)]
+        assert [b for b in c.list_bindings() if b[1] == e] == [(q, e, 'k')]
+
+    def test_exchange_delete__deletes_all_bound_queues(self):
+        c = self.channel
+        c._delete = Mock(name='_delete')
+        c.exchange_declare('e', 'direct')
+        for q in ('q1', 'q2', 'q3'):
+            c.queue_declare(q)
+            c.queue_bind(q, 'e', 'k')
+
+        c.exchange_delete('e')
+
+        assert [x[0][0] for x in c._delete.call_args_list] == [
+            'q1', 'q2', 'q3']
+        assert not c.state.bindings
 
     def test_queue_purge(self, n='test_queue_purge'):
 
