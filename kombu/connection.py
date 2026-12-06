@@ -9,10 +9,12 @@ import threading
 from contextlib import contextmanager
 from itertools import count, cycle
 from operator import itemgetter
-from typing import TYPE_CHECKING, Any
+from typing import (TYPE_CHECKING, Any, Callable, ContextManager, Iterable,
+                    Iterator, ParamSpec, Protocol, Sequence, TypeVar, cast)
 
 try:
-    from ssl import CERT_NONE
+    from ssl import CERT_NONE as _CERT_NONE
+    CERT_NONE: int | None = _CERT_NONE
     ssl_available = True
 except ImportError:  # pragma: no cover
     CERT_NONE = None
@@ -32,7 +34,12 @@ from .utils.objects import cached_property
 from .utils.url import as_url, maybe_sanitize_url, parse_url, quote, urlparse
 
 if TYPE_CHECKING:
+    from kombu.asynchronous.hub import Hub
+    from kombu.entity import Queue
     from kombu.transport._types import Channel
+    from kombu.transport.base import Management, Transport
+
+    from . import messaging, simple
 
     if sys.version_info < (3, 10):
         from typing_extensions import TypeGuard
@@ -85,6 +92,17 @@ def _check_url_transport(name: str) -> str:
     if '.' in name or ':' in name:
         raise ValueError(f'Invalid transport scheme: {name!r}')
     return name
+
+
+_P = ParamSpec('_P')
+_R = TypeVar('_R')
+_C = TypeVar('_C', bound='Connection')
+
+
+class _Revivable(Protocol):
+    """Object whose channel-dependent state can be restored after reconnecting."""
+
+    def revive(self, channel: Channel) -> None: ...
 
 
 class Connection:
@@ -172,51 +190,72 @@ class Connection:
     :keyword port: Default port if not provided in the URL.
     """
 
-    port = None
+    port: int | None = None
     virtual_host = '/'
-    connect_timeout = 5
+    connect_timeout: float = 5
 
-    _closed = None
-    _connection = None
-    _default_channel = None
-    _transport = None
+    _closed: bool | None = None
+    # Native connection objects have no shared API; only the transport uses them.
+    _connection: object | None = None
+    _default_channel: Channel | None = None
+    _transport: Transport | None = None
     _logger = False
-    uri_prefix = None
+    uri_prefix: str | None = None
 
     #: The cache of declared entities is per connection,
     #: in case the server loses data.
-    declared_entities = None
+    declared_entities: set[int]
 
     #: Iterator returning the next broker URL to try in the event
     #: of connection failure (initialized by :attr:`failover_strategy`).
-    cycle = None
+    cycle: Iterator[str] | None = None
 
     #: Additional transport specific options,
     #: passed on to the transport instance.
-    transport_options = None
+    transport_options: dict[str, Any]
 
     #: Strategy used to select new hosts when reconnecting after connection
     #: failure.  One of "round-robin", "shuffle" or any custom iterator
     #: constantly yielding new URLs to try.
-    failover_strategy = 'round-robin'
+    failover_strategy: str | Callable[[Iterable[str]], Iterator[str]] = 'round-robin'
 
     #: Heartbeat value, currently only supported by the py-amqp transport.
-    heartbeat = None
+    heartbeat: float | None = None
 
     resolve_aliases = resolve_aliases
     failover_strategies = failover_strategies
 
-    hostname = userid = password = ssl = login_method = None
+    hostname: str | None = None
+    userid: str | None = None
+    password: str | Callable[[], str] | None = None
+    ssl: bool | dict[str, Any] | None = None
+    login_method: str | None = None
 
-    def __init__(self, hostname='localhost', userid=None,
-                 password=None, virtual_host=None, port=None, insist=False,
-                 ssl=False, transport=None, connect_timeout=5,
-                 transport_options=None, login_method=None, uri_prefix=None,
-                 heartbeat=0, failover_strategy='round-robin',
-                 alternates=None, credential_provider=None, **kwargs):
+    def __init__(
+        self,
+        hostname: str | Sequence[str] | None = 'localhost',
+        userid: str | None = None,
+        password: str | Callable[[], str] | None = None,
+        virtual_host: str | None = None,
+        port: int | None = None,
+        insist: bool = False,
+        ssl: bool | dict[str, Any] = False,
+        transport: str | type[Transport] | None = None,
+        connect_timeout: float = 5,
+        transport_options: dict[str, Any] | None = None,
+        login_method: str | None = None,
+        uri_prefix: str | None = None,
+        heartbeat: float = 0,
+        failover_strategy: (
+            str | Callable[[Iterable[str]], Iterator[str]] | None
+        ) = 'round-robin',
+        alternates: list[str] | None = None,
+        credential_provider: object = None,
+        **kwargs: object,
+    ) -> None:
         alt = [] if alternates is None else alternates
         # have to spell the args out, just to get nice docstrings :(
-        params = self._initial_params = {
+        params: dict[str, Any] = {
             'hostname': hostname, 'userid': userid,
             'password': password, 'virtual_host': virtual_host,
             'port': port, 'insist': insist, 'ssl': ssl,
@@ -224,12 +263,13 @@ class Connection:
             'login_method': login_method, 'heartbeat': heartbeat,
             'credential_provider': credential_provider
         }
+        self._initial_params = params
 
         if hostname and not isinstance(hostname, str):
             alt.extend(hostname)
             hostname = alt[0]
             params.update(hostname=hostname)
-        if hostname:
+        if hostname and isinstance(hostname, str):
             if ';' in hostname:
                 alt = hostname.split(';') + alt
                 hostname = alt[0]
@@ -270,10 +310,13 @@ class Connection:
         # only temporary solution as this won't work when
         # passing a custom object (Issue celery/celery#3320).
         self._failover_strategy = failover_strategy or 'round-robin'
-        self.failover_strategy = self.failover_strategies.get(
-            self._failover_strategy) or self._failover_strategy
+        strategy = self._failover_strategy
+        if isinstance(strategy, str):
+            strategy = self.failover_strategies.get(strategy) or strategy
+        self.failover_strategy = strategy
         if self.alt:
-            self.cycle = self.failover_strategy(self.alt)
+            assert callable(strategy)
+            self.cycle = strategy(self.alt)
             next(self.cycle)  # skip first entry
 
         if transport_options is None:
@@ -289,7 +332,7 @@ class Connection:
         self.declared_entities = set()
         self._default_channel_lock = threading.Lock()
 
-    def switch(self, conn_str):
+    def switch(self, conn_str: str) -> None:
         """Switch connection parameters to use a new URL or hostname.
 
         Note:
@@ -312,14 +355,26 @@ class Connection:
             _check_url_transport(conn_params['transport'])
         self._init_params(**dict(self._initial_params, **conn_params))
 
-    def maybe_switch_next(self):
+    def maybe_switch_next(self) -> None:
         """Switch to next URL given by the current failover strategy."""
         if self.cycle:
             self.switch(next(self.cycle))
 
-    def _init_params(self, hostname, userid, password, virtual_host, port,
-                     insist, ssl, transport, connect_timeout,
-                     login_method, heartbeat, credential_provider):
+    def _init_params(
+        self,
+        hostname: str | None,
+        userid: str | None,
+        password: str | Callable[[], str] | None,
+        virtual_host: str | None,
+        port: int | None,
+        insist: bool,
+        ssl: bool | dict[str, Any],
+        transport: str | type[Transport] | None,
+        connect_timeout: float,
+        login_method: str | None,
+        heartbeat: float,
+        credential_provider: object,
+    ) -> None:
         transport = transport or 'amqp'
         if transport == 'amqp' and supports_librabbitmq():
             transport = 'librabbitmq'
@@ -342,32 +397,36 @@ class Connection:
         self.heartbeat = heartbeat and float(heartbeat)
         self.credential_provider = credential_provider
 
-    def register_with_event_loop(self, loop):
+    def register_with_event_loop(self, loop: Hub) -> None:
         self.transport.register_with_event_loop(self.connection, loop)
 
-    def _debug(self, msg, *args, **kwargs):
+    def _debug(self, msg: str, *args: object, **kwargs: Any) -> None:
         if self._logger:  # pragma: no cover
             fmt = '[Kombu connection:{id:#x}] {msg}'
             logger.debug(fmt.format(id=id(self), msg=str(msg)),
                          *args, **kwargs)
 
-    def connect(self):
+    def connect(self) -> object:
         """Establish connection to server immediately."""
         return self._ensure_connection(
             max_retries=1, reraise_as_library_errors=False
         )
 
-    def channel(self):
+    def channel(self) -> Channel:
         """Create and return a new channel."""
         self._debug('create channel')
         chan = self.transport.create_channel(self.connection)
         if _log_channel:  # pragma: no cover
             from .utils.debug import Logwrapped
-            return Logwrapped(chan, 'kombu.channel',
-                              '[Kombu channel:{0.channel_id}] ')
+
+            # Logwrapped forwards attributes dynamically and cannot express
+            # preservation of the wrapped object's structural type.
+            return cast('Channel', Logwrapped(
+                chan, 'kombu.channel', '[Kombu channel:{0.channel_id}] ',
+            ))
         return chan
 
-    def heartbeat_check(self, rate=2):
+    def heartbeat_check(self, rate: float = 2) -> object:
         """Check heartbeats.
 
         Allow the transport to perform any periodic tasks
@@ -387,7 +446,7 @@ class Connection:
         """
         return self.transport.heartbeat_check(self.connection, rate=rate)
 
-    def drain_events(self, **kwargs):
+    def drain_events(self, **kwargs: Any) -> object:
         """Wait for a single event from the server.
 
         Arguments:
@@ -400,14 +459,14 @@ class Connection:
         """
         return self.transport.drain_events(self.connection, **kwargs)
 
-    def maybe_close_channel(self, channel):
+    def maybe_close_channel(self, channel: Channel) -> None:
         """Close given channel, but ignore connection and channel errors."""
         try:
             channel.close()
         except (self.connection_errors + self.channel_errors):
             pass
 
-    def _do_close_self(self):
+    def _do_close_self(self) -> None:
         # Close only connection and channel(s), but not transport.
         self.declared_entities.clear()
         if self._default_channel:
@@ -419,24 +478,24 @@ class Connection:
                 pass
             self._connection = None
 
-    def _close(self):
+    def _close(self) -> None:
         """Really close connection, even if part of a connection pool."""
         self._do_close_self()
         self._do_close_transport()
         self._debug('closed')
         self._closed = True
 
-    def _do_close_transport(self):
+    def _do_close_transport(self) -> None:
         if self._transport:
             self._transport.client = None
             self._transport = None
 
-    def collect(self, socket_timeout=None):
+    def collect(self, socket_timeout: float | None = None) -> None:
         # amqp requires communication to close, we don't need that just
         # to clear out references, Transport._collect can also be implemented
         # by other transports that want fast after fork
         try:
-            gc_transport = self._transport._collect
+            gc_transport = getattr(self._transport, '_collect')
         except AttributeError:
             _timeo = socket.getdefaulttimeout()
             socket.setdefaulttimeout(socket_timeout)
@@ -453,12 +512,12 @@ class Connection:
         self.declared_entities.clear()
         self._connection = None
 
-    def release(self):
+    def release(self) -> None:
         """Close the connection (if open)."""
         self._close()
     close = release
 
-    def ensure_connection(self, *args, **kwargs):
+    def ensure_connection(self: _C, *args: Any, **kwargs: Any) -> _C:
         """Public interface of _ensure_connection for retro-compatibility.
 
         Returns kombu.Connection instance.
@@ -467,11 +526,16 @@ class Connection:
         return self
 
     def _ensure_connection(
-        self, errback=None, max_retries=None,
-        interval_start=2, interval_step=2, interval_max=30,
-        callback=None, reraise_as_library_errors=True,
-        timeout=None
-    ):
+        self,
+        errback: Callable[[Exception, float], object] | None = None,
+        max_retries: int | None = None,
+        interval_start: float = 2,
+        interval_step: float = 2,
+        interval_max: float = 30,
+        callback: Callable[[], object] | None = None,
+        reraise_as_library_errors: bool = True,
+        timeout: float | None = None,
+    ) -> object:
         """Ensure we have a connection to the server.
 
         If not retry establishing the connection with the settings
@@ -502,7 +566,12 @@ class Connection:
         if self.connected:
             return self._connection
 
-        def on_error(exc, intervals, retries, interval=0):
+        def on_error(
+            exc: Exception,
+            intervals: Iterator[float],
+            retries: int,
+            interval: float = 0,
+        ) -> float:
             round = self.completes_cycle(retries)
             if round:
                 interval = next(intervals)
@@ -517,7 +586,7 @@ class Connection:
 
             return interval if round else 0
 
-        ctx = self._reraise_as_library_errors
+        ctx: Callable[[], ContextManager[None]] = self._reraise_as_library_errors
         if not reraise_as_library_errors:
             ctx = self._dummy_context
         with ctx():
@@ -530,9 +599,10 @@ class Connection:
 
     @contextmanager
     def _reraise_as_library_errors(
-            self,
-            ConnectionError=exceptions.OperationalError,
-            ChannelError=exceptions.OperationalError):
+        self,
+        ConnectionError: type[Exception] = exceptions.OperationalError,
+        ChannelError: type[Exception] = exceptions.OperationalError,
+    ) -> Iterator[None]:
         try:
             yield
         except (ConnectionError, ChannelError):
@@ -543,14 +613,14 @@ class Connection:
             raise ChannelError(str(exc)) from exc
 
     @contextmanager
-    def _dummy_context(self):
+    def _dummy_context(self) -> Iterator[None]:
         yield
 
-    def completes_cycle(self, retries):
+    def completes_cycle(self, retries: int) -> bool:
         """Return true if the cycle is complete after number of `retries`."""
         return not (retries + 1) % len(self.alt) if self.alt else True
 
-    def revive(self, new_channel):
+    def revive(self, new_channel: Channel) -> None:
         """Revive connection after connection re-established."""
         with self._default_channel_lock:
             default_channel = self._default_channel
@@ -559,9 +629,18 @@ class Connection:
             self._default_channel = None
         self.maybe_close_channel(default_channel)
 
-    def ensure(self, obj, fun, errback=None, max_retries=None,
-               interval_start=1, interval_step=1, interval_max=1,
-               on_revive=None, retry_errors=None):
+    def ensure(
+        self,
+        obj: _Revivable,
+        fun: Callable[_P, _R],
+        errback: Callable[[Exception, float], object] | None = None,
+        max_retries: int | None = None,
+        interval_start: float = 1,
+        interval_step: float = 1,
+        interval_max: float = 1,
+        on_revive: Callable[[Channel], object] | None = None,
+        retry_errors: tuple[type[Exception], ...] | None = None,
+    ) -> Callable[_P, _R]:
         """Ensure operation completes.
 
         Regardless of any channel/connection errors occurring.
@@ -624,7 +703,7 @@ class Connection:
         if retry_errors is None:
             retry_errors = tuple()
 
-        def _ensured(*args, **kwargs):
+        def _ensured(*args: _P.args, **kwargs: _P.kwargs) -> _R:
             got_connection = 0
             conn_errors = self.recoverable_connection_errors
             chan_errors = self.recoverable_channel_errors
@@ -674,12 +753,18 @@ class Connection:
                         self._debug('ensure channel error: %r',
                                     exc, exc_info=1)
                         errback and errback(exc, 0)
+            raise AssertionError('unreachable: retry loop exhausted')
         _ensured.__name__ = f'{fun.__name__}(ensured)'
         _ensured.__doc__ = fun.__doc__
         _ensured.__module__ = fun.__module__
         return _ensured
 
-    def autoretry(self, fun, channel=None, **ensure_options):
+    def autoretry(
+        self,
+        fun: Callable[..., _R],
+        channel: Channel | None = None,
+        **ensure_options: Any,
+    ) -> Callable[..., tuple[_R, Channel]]:
         """Decorator for functions supporting a ``channel`` keyword argument.
 
         The resulting callable will retry calling the function if
@@ -707,16 +792,16 @@ class Connection:
 
         class Revival:
             __name__ = getattr(fun, '__name__', None)
-            __module__ = getattr(fun, '__module__', None)
+            __module__ = getattr(fun, '__module__', '')
             __doc__ = getattr(fun, '__doc__', None)
 
-            def __init__(self, connection):
+            def __init__(self, connection: Connection) -> None:
                 self.connection = connection
 
-            def revive(self, channel):
+            def revive(self, channel: Channel) -> None:
                 channels[0] = channel
 
-            def __call__(self, *args, **kwargs):
+            def __call__(self, *args: Any, **kwargs: Any) -> tuple[_R, Channel]:
                 if channels[0] is None:
                     # Apply the operation's retry policy before default_channel
                     # can retry using only the connection's transport options.
@@ -732,31 +817,34 @@ class Connection:
                     self.connection._ensure_connection(**conn_opts)
                     # default_channel reuses the connection established above.
                     self.revive(self.connection.default_channel)
-                return fun(*args, channel=channels[0], **kwargs), channels[0]
+                current_channel = channels[0]
+                assert current_channel is not None
+                return fun(*args, channel=current_channel, **kwargs), current_channel
 
         revive = Revival(self)
         return self.ensure(revive, revive, **ensure_options)
 
-    def create_transport(self):
+    def create_transport(self) -> Transport:
         return self.get_transport_cls()(client=self)
 
-    def get_transport_cls(self):
+    def get_transport_cls(self) -> type[Transport]:
         """Get the currently used transport class."""
         transport_cls = self.transport_cls
         if not transport_cls or isinstance(transport_cls, str):
             transport_cls = get_transport_cls(transport_cls)
+        assert transport_cls is not None
         return transport_cls
 
-    def clone(self, **kwargs):
+    def clone(self: _C, **kwargs: Any) -> _C:
         """Create a copy of the connection with same settings."""
         return self.__class__(**dict(self._info(resolve=False), **kwargs))
 
-    def get_heartbeat_interval(self):
+    def get_heartbeat_interval(self) -> float:
         return self.transport.get_heartbeat_interval(self.connection)
 
-    def _info(self, resolve=True):
+    def _info(self, resolve: bool = True) -> tuple[tuple[str, Any], ...]:
         transport_cls = self.transport_cls
-        if resolve:
+        if resolve and isinstance(transport_cls, str):
             transport_cls = self.resolve_aliases.get(
                 transport_cls, transport_cls)
         D = self.transport.default_connection_params
@@ -792,22 +880,27 @@ class Connection:
         )
         return info
 
-    def info(self):
+    def info(self) -> dict[str, Any]:
         """Get connection info."""
         return dict(self._info())
 
-    def __eqhash__(self):
+    def __eqhash__(self) -> HashedSeq:
         return HashedSeq(self.transport_cls, self.hostname, self.userid,
                          self.password, self.virtual_host, self.port,
                          repr(self.transport_options))
 
-    def as_uri(self, include_password=False, mask='**',
-               getfields=itemgetter('port', 'userid', 'password',
-                                    'virtual_host', 'transport')) -> str:
+    def as_uri(
+        self,
+        include_password: bool = False,
+        mask: str = '**',
+        getfields: Callable[[dict[str, Any]], tuple[Any, ...]] = itemgetter(
+            'port', 'userid', 'password', 'virtual_host', 'transport'
+        ),
+    ) -> str:
         """Convert connection parameters to URL form."""
         hostname = self.hostname or 'localhost'
         if self.transport.can_parse_url:
-            connection_as_uri = self.hostname
+            connection_as_uri = hostname
             try:
                 return self.transport.as_uri(
                     connection_as_uri, include_password, mask)
@@ -836,7 +929,7 @@ class Connection:
             sanitize=not include_password, mask=mask,
         )
 
-    def Pool(self, limit=None, **kwargs):
+    def Pool(self, limit: int | None = None, **kwargs: Any) -> ConnectionPool:
         """Pool of connections.
 
         See Also
@@ -865,7 +958,7 @@ class Connection:
         """
         return ConnectionPool(self, limit, **kwargs)
 
-    def ChannelPool(self, limit=None, **kwargs):
+    def ChannelPool(self, limit: int | None = None, **kwargs: Any) -> ChannelPool:
         """Pool of channels.
 
         See Also
@@ -894,19 +987,34 @@ class Connection:
         """
         return ChannelPool(self, limit, **kwargs)
 
-    def Producer(self, channel=None, *args, **kwargs):
+    def Producer(
+        self, channel: Channel | None = None, *args: Any, **kwargs: Any
+    ) -> messaging.Producer:
         """Create new :class:`kombu.Producer` instance."""
         from .messaging import Producer
         return Producer(channel or self, *args, **kwargs)
 
-    def Consumer(self, queues=None, channel=None, *args, **kwargs):
+    def Consumer(
+        self,
+        queues: Queue | Sequence[Queue] | None = None,
+        channel: Channel | None = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> messaging.Consumer:
         """Create new :class:`kombu.Consumer` instance."""
         from .messaging import Consumer
         return Consumer(channel or self, queues, *args, **kwargs)
 
-    def SimpleQueue(self, name, no_ack=None, queue_opts=None,
-                    queue_args=None,
-                    exchange_opts=None, channel=None, **kwargs):
+    def SimpleQueue(
+        self,
+        name: str | Queue,
+        no_ack: bool | None = None,
+        queue_opts: dict[str, Any] | None = None,
+        queue_args: dict[str, object] | None = None,
+        exchange_opts: dict[str, Any] | None = None,
+        channel: Channel | None = None,
+        **kwargs: Any,
+    ) -> simple.SimpleQueue:
         """Simple persistent queue API.
 
         Create new :class:`~kombu.simple.SimpleQueue`, using a channel
@@ -936,9 +1044,16 @@ class Connection:
                            queue_args,
                            exchange_opts, **kwargs)
 
-    def SimpleBuffer(self, name, no_ack=None, queue_opts=None,
-                     queue_args=None,
-                     exchange_opts=None, channel=None, **kwargs):
+    def SimpleBuffer(
+        self,
+        name: str | Queue,
+        no_ack: bool | None = None,
+        queue_opts: dict[str, Any] | None = None,
+        queue_args: dict[str, object] | None = None,
+        exchange_opts: dict[str, Any] | None = None,
+        channel: Channel | None = None,
+        **kwargs: Any,
+    ) -> simple.SimpleBuffer:
         """Simple ephemeral queue API.
 
         Create new :class:`~kombu.simple.SimpleQueue` using a channel
@@ -956,25 +1071,25 @@ class Connection:
                             queue_args,
                             exchange_opts, **kwargs)
 
-    def _establish_connection(self):
+    def _establish_connection(self) -> object:
         self._debug('establishing connection...')
         conn = self.transport.establish_connection()
         self._debug('connection established: %r', self)
         return conn
 
-    def supports_exchange_type(self, exchange_type):
+    def supports_exchange_type(self, exchange_type: str) -> bool:
         return exchange_type in self.transport.implements.exchange_type
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f'<Connection: {self.as_uri()} at {id(self):#x}>'
 
-    def __copy__(self):
+    def __copy__(self: _C) -> _C:
         return self.clone()
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[type[Connection], tuple[Any, ...], None]:
         return self.__class__, tuple(self.info().values()), None
 
-    def __enter__(self):
+    def __enter__(self: _C) -> _C:
         return self
 
     def __exit__(
@@ -986,10 +1101,10 @@ class Connection:
         self.release()
 
     @property
-    def qos_semantics_matches_spec(self):
+    def qos_semantics_matches_spec(self) -> bool:
         return self.transport.qos_semantics_matches_spec(self.connection)
 
-    def _extract_failover_opts(self):
+    def _extract_failover_opts(self) -> dict[str, Any]:
         conn_opts = {'timeout': self.connect_timeout}
         transport_opts = self.transport_options
         if transport_opts:
@@ -1011,14 +1126,14 @@ class Connection:
         return conn_opts
 
     @property
-    def connected(self):
+    def connected(self) -> bool:
         """Return true if the connection has been established."""
         return (not self._closed and
                 self._connection is not None and
                 self.transport.verify_connection(self._connection))
 
     @property
-    def connection(self):
+    def connection(self) -> object:
         """The underlying connection object.
 
         Warning:
@@ -1032,8 +1147,9 @@ class Connection:
                     max_retries=1, reraise_as_library_errors=False
                 )
             return self._connection
+        return None
 
-    def _connection_factory(self):
+    def _connection_factory(self) -> object:
         self.declared_entities.clear()
         self._default_channel = None
         self._connection = self._establish_connection()
@@ -1064,18 +1180,19 @@ class Connection:
         return self._default_channel
 
     @property
-    def host(self):
+    def host(self) -> str:
         """The host as a host name/port pair separated by colon."""
+        assert self.hostname is not None
         return ':'.join([self.hostname, str(self.port)])
 
     @property
-    def transport(self):
+    def transport(self) -> Transport:
         if self._transport is None:
             self._transport = self.create_transport()
         return self._transport
 
     @cached_property
-    def manager(self):
+    def manager(self) -> Management:
         """AMQP Management API.
 
         Experimental manager that can be used to manage/monitor the broker
@@ -1085,11 +1202,11 @@ class Connection:
         """
         return self.transport.manager
 
-    def get_manager(self, *args, **kwargs):
+    def get_manager(self, *args: Any, **kwargs: Any) -> Management:
         return self.transport.get_manager(*args, **kwargs)
 
     @cached_property
-    def recoverable_connection_errors(self):
+    def recoverable_connection_errors(self) -> tuple[type[Exception], ...]:
         """Recoverable connection errors.
 
         List of connection related exceptions that can be recovered from,
@@ -1105,7 +1222,7 @@ class Connection:
             return self.connection_errors + self.channel_errors
 
     @cached_property
-    def recoverable_channel_errors(self):
+    def recoverable_channel_errors(self) -> tuple[type[Exception], ...]:
         """Recoverable channel errors.
 
         List of channel related exceptions that can be automatically
@@ -1117,21 +1234,21 @@ class Connection:
             return ()
 
     @cached_property
-    def connection_errors(self):
+    def connection_errors(self) -> tuple[type[Exception], ...]:
         """List of exceptions that may be raised by the connection."""
         return self.get_transport_cls().connection_errors
 
     @cached_property
-    def channel_errors(self):
+    def channel_errors(self) -> tuple[type[Exception], ...]:
         """List of exceptions that may be raised by the channel."""
         return self.get_transport_cls().channel_errors
 
     @property
-    def supports_heartbeats(self):
+    def supports_heartbeats(self) -> bool:
         return self.transport.implements.heartbeats
 
     @property
-    def is_evented(self):
+    def is_evented(self) -> bool:
         return self.transport.implements.asynchronous
 
 
@@ -1145,14 +1262,19 @@ class PooledConnection(Connection):
     in case any exception occurred while the context was active.
     """
 
-    def __init__(self, pool, **kwargs):
+    def __init__(self, pool: ConnectionPool, **kwargs: Any) -> None:
         self._pool = pool
         super().__init__(**kwargs)
 
-    def __enter__(self):
+    def __enter__(self) -> PooledConnection:
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb):
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
         if exc_type is not None and self._pool.limit:
             self._pool.replace(self)
         return super().__exit__(exc_type, exc_val, exc_tb)
@@ -1164,39 +1286,39 @@ class ConnectionPool(Resource):
     LimitExceeded = exceptions.ConnectionLimitExceeded
     close_after_fork = True
 
-    def __init__(self, connection, limit=None, **kwargs):
+    def __init__(self, connection: Connection, limit: int | None = None, **kwargs: object) -> None:
         self.connection = connection
         super().__init__(limit=limit)
 
-    def new(self):
+    def new(self) -> PooledConnection:
         return PooledConnection(self, **dict(self.connection._info(resolve=False)))
 
-    def release_resource(self, resource):
+    def release_resource(self, resource: Connection) -> None:
         try:
             resource._debug('released')
         except AttributeError:
             pass
 
-    def close_resource(self, resource):
+    def close_resource(self, resource: Connection) -> None:
         resource._close()
 
-    def collect_resource(self, resource, socket_timeout=0.1):
+    def collect_resource(self, resource: Connection | lazy, socket_timeout: float = 0.1) -> None:
         if not isinstance(resource, lazy):
-            return resource.collect(socket_timeout)
+            resource.collect(socket_timeout)
 
     @contextmanager
-    def acquire_channel(self, block=False):
+    def acquire_channel(self, block: bool = False) -> Iterator[tuple[Connection, Channel]]:
         with self.acquire(block=block) as connection:
             yield connection, connection.default_channel
 
-    def setup(self):
+    def setup(self) -> None:
         if self.limit:
             q = self._resource.queue
             # Keep in mind dirty/used resources
             while len(q) < self.limit - len(self._dirty):
                 self._resource.put_nowait(lazy(self.new))
 
-    def prepare(self, resource):
+    def prepare(self, resource: Connection | Callable[[], Connection]) -> Connection:
         if callable(resource):
             resource = resource()
         resource._debug('acquired')
@@ -1208,14 +1330,14 @@ class ChannelPool(Resource):
 
     LimitExceeded = exceptions.ChannelLimitExceeded
 
-    def __init__(self, connection, limit=None, **kwargs):
+    def __init__(self, connection: Connection, limit: int | None = None, **kwargs: object) -> None:
         self.connection = connection
         super().__init__(limit=limit)
 
-    def new(self):
+    def new(self) -> lazy:
         return lazy(self.connection.channel)
 
-    def setup(self):
+    def setup(self) -> None:
         channel = self.new()
         if self.limit:
             q = self._resource.queue
@@ -1223,7 +1345,7 @@ class ChannelPool(Resource):
             while len(q) < self.limit - len(self._dirty):
                 self._resource.put_nowait(lazy(channel))
 
-    def prepare(self, channel):
+    def prepare(self, channel: Channel | Callable[[], Channel]) -> Channel:
         if callable(channel):
             channel = channel()
         return channel
@@ -1235,10 +1357,10 @@ def maybe_channel(channel: Channel | Connection) -> Channel:
     Return the default channel if argument is a connection instance,
     otherwise just return the channel given.
     """
-    if is_connection(channel):
+    if isinstance(channel, Connection):
         return channel.default_channel
     return channel
 
 
-def is_connection(obj: Any) -> TypeGuard[Connection]:
+def is_connection(obj: object) -> TypeGuard[Connection]:
     return isinstance(obj, Connection)
