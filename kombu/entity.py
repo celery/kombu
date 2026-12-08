@@ -788,9 +788,11 @@ class Queue(MaybeChannelBound):
     def unbind_from(self, exchange='', routing_key='',
                     arguments=None, nowait=False, channel=None):
         """Unbind queue by deleting the binding from the server."""
+        if isinstance(exchange, Exchange):
+            exchange = exchange.name
         return (channel or self.channel).queue_unbind(
             queue=self.name,
-            exchange=exchange.name,
+            exchange=exchange,
             routing_key=routing_key,
             arguments=arguments,
             nowait=nowait,
