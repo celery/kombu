@@ -392,6 +392,25 @@ class Hub:
         propagate = self.propagate_errors
         self._loop_thread = threading.get_ident()
 
+        def dispatch(fd, cb, cbargs):
+            if isinstance(cb, generator):
+                try:
+                    next(cb)
+                except OSError as exc:
+                    if exc.errno != errno.EBADF:
+                        raise
+                    hub_remove(fd)
+                except StopIteration:
+                    pass
+                except Exception:
+                    hub_remove(fd)
+                    raise
+            else:
+                try:
+                    cb(*cbargs)
+                except Empty:
+                    pass
+
         while 1:
             todo = self._pop_ready()
 
@@ -424,18 +443,26 @@ class Hub:
                         continue
                     cb = cbargs = None
 
-                    if event & READ:
-                        try:
-                            cb, cbargs = readers[fd]
-                        except KeyError:
-                            self.remove_reader(fd)
-                            continue
-                    elif event & WRITE:
-                        try:
-                            cb, cbargs = writers[fd]
-                        except KeyError:
-                            self.remove_writer(fd)
-                            continue
+                    if event & (READ | WRITE):
+                        # An fd registered for both directions can report
+                        # both bits in one event: run the reader, then the
+                        # writer.  The writer is looked up after the reader
+                        # has run, since the reader may remove or replace it.
+                        if event & READ:
+                            try:
+                                cb, cbargs = readers[fd]
+                            except KeyError:
+                                self.remove_reader(fd)
+                            else:
+                                dispatch(fd, cb, cbargs)
+                        if event & WRITE:
+                            try:
+                                cb, cbargs = writers[fd]
+                            except KeyError:
+                                self.remove_writer(fd)
+                            else:
+                                dispatch(fd, cb, cbargs)
+                        continue
                     elif event & ERR:
                         general_error = True
                     else:
@@ -453,23 +480,7 @@ class Hub:
                         self.remove(fd)
                         continue
 
-                    if isinstance(cb, generator):
-                        try:
-                            next(cb)
-                        except OSError as exc:
-                            if exc.errno != errno.EBADF:
-                                raise
-                            hub_remove(fd)
-                        except StopIteration:
-                            pass
-                        except Exception:
-                            hub_remove(fd)
-                            raise
-                    else:
-                        try:
-                            cb(*cbargs)
-                        except Empty:
-                            pass
+                    dispatch(fd, cb, cbargs)
                 if to_consolidate:
                     consolidate_callback(to_consolidate)
             else:
