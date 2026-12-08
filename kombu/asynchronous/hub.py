@@ -223,8 +223,13 @@ class Hub:
 
     def add(self, fd, callback, flags, args=(), consolidate=False):
         fd = fileno(fd)
+        poller_flags = flags
+        if fd in self.readers and not (flags & READ):
+            poller_flags |= READ | ERR
+        if fd in self.writers and not (flags & WRITE):
+            poller_flags |= WRITE
         try:
-            self.poller.register(fd, flags)
+            self.poller.register(fd, poller_flags)
         except ValueError:
             self._remove_from_loop(fd)
             raise
