@@ -623,6 +623,55 @@ class test_Hub:
             call.poller.poll(ANY),
         ])
 
+    def _loop_once_with_event(self, fd, event):
+        self.hub.poller = Mock(name='poller')
+        self.hub.poller.poll.return_value = [(fd, event)]
+        next(self.hub.loop)
+
+    def test_loop__read_and_write_event_runs_both_callbacks(self):
+        order = []
+        reader = Mock(name='reader', side_effect=lambda: order.append('r'))
+        writer = Mock(name='writer', side_effect=lambda: order.append('w'))
+        self.hub.add_reader(10, reader)
+        self.hub.add_writer(10, writer)
+
+        self._loop_once_with_event(10, READ | WRITE)
+
+        assert order == ['r', 'w']
+
+    def test_loop__read_and_write_event_writer_removed_by_reader(self):
+        writer = Mock(name='writer')
+        reader = Mock(name='reader',
+                      side_effect=lambda: self.hub.remove_writer(10))
+        self.hub.add_reader(10, reader)
+        self.hub.add_writer(10, writer)
+
+        self._loop_once_with_event(10, READ | WRITE)
+
+        reader.assert_called_once_with()
+        writer.assert_not_called()
+        assert 10 in self.hub.readers
+
+    def test_loop__read_and_write_event_without_writer(self):
+        reader = Mock(name='reader')
+        self.hub.add_reader(10, reader)
+
+        with patch.object(self.hub, 'remove_writer') as remove_writer:
+            self._loop_once_with_event(10, READ | WRITE)
+
+        reader.assert_called_once_with()
+        remove_writer.assert_called_once_with(10)
+
+    def test_loop__read_and_write_event_without_reader(self):
+        writer = Mock(name='writer')
+        self.hub.add_writer(10, writer)
+
+        with patch.object(self.hub, 'remove_reader') as remove_reader:
+            self._loop_once_with_event(10, READ | WRITE)
+
+        remove_reader.assert_called_once_with(10)
+        writer.assert_called_once_with()
+
     def test__pop_ready_pops_ready_items(self):
         self.hub._ready.add(None)
         ret = self.hub._pop_ready()
@@ -731,6 +780,25 @@ class test_Hub_wakeup:
             call_soon_from_thread(self.hub, Mock())
             assert self.hub.poller.poll(5)
         finally:
+            sock.close()
+            peer.close()
+
+    def test_loop_runs_reader_and_writer_on_one_event(self):
+        # a reader that leaves data unread must not starve a writer on the
+        # same fd: both callbacks run in the iteration that reports them.
+        sock, peer = socket.socketpair()
+        try:
+            peer.send(b'x' * 50)
+            on_read = Mock(name='on_read', side_effect=lambda: sock.recv(1))
+            on_write = Mock(name='on_write')
+            self.start_loop()
+            self.hub.add_reader(sock, on_read)
+            self.hub.add_writer(sock, on_write)
+            next(self.hub.loop)
+            on_read.assert_called_once_with()
+            on_write.assert_called_once_with()
+        finally:
+            self.hub.remove(sock)
             sock.close()
             peer.close()
 
