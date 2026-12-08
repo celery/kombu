@@ -336,8 +336,8 @@ class Mailbox:
             raise ValueError(
                 'destination must be a list/tuple not {}'.format(
                     type(destination)))
-        if (pattern is not None and not isinstance(pattern, str) and
-                matcher is not None and not isinstance(matcher, str)):
+        if ((pattern is not None and not isinstance(pattern, str)) or
+                (matcher is not None and not isinstance(matcher, str))):
             raise ValueError(
                 'pattern and matcher must be '
                 'strings not {}, {}'.format(type(pattern), type(matcher))

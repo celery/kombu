@@ -44,10 +44,25 @@ class test_Mailbox:
     def _handler(self, state):
         return self.stats['var']
 
-    def test_broadcast_matcher_pattern_string_type(self):
+    @pytest.mark.parametrize('pattern,matcher', [
+        (1, 2),
+        (1, 'glob'),
+        ('test*', 2),
+    ])
+    def test_broadcast_matcher_pattern_string_type(self, pattern, matcher):
         mailbox = pidbox.Mailbox("test_matcher_str")(self.connection)
         with pytest.raises(ValueError):
-            mailbox._broadcast("ping", pattern=1, matcher=2)
+            mailbox._broadcast("ping", pattern=pattern, matcher=matcher)
+
+    @pytest.mark.parametrize('pattern,matcher', [
+        (None, None),
+        ('test*', 'glob'),
+        ('test*', None),
+        (None, 'glob'),
+    ])
+    def test_broadcast_matcher_pattern_valid_types(self, pattern, matcher):
+        mailbox = pidbox.Mailbox("test_matcher_valid")(self.connection)
+        mailbox._broadcast("ping", pattern=pattern, matcher=matcher)
 
     def test_publish_reply_ignores_InconsistencyError(self):
         mailbox = pidbox.Mailbox('test_reply__collect')(self.connection)
