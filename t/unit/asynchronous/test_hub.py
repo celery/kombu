@@ -624,8 +624,13 @@ class test_Hub:
             call.poller.poll(ANY),
         ])
 
-    def _loop_once_with_event(self, fd, event):
+    def _mock_poller(self):
+        # Install the mock before registering callbacks, so no fake fd
+        # reaches the real poller (epoll rejects some fds with EPERM).
+        self.hub.poller.close()
         self.hub.poller = Mock(name='poller')
+
+    def _loop_once_with_event(self, fd, event):
         self.hub.poller.poll.return_value = [(fd, event)]
         next(self.hub.loop)
 
@@ -633,6 +638,7 @@ class test_Hub:
         order = []
         reader = Mock(name='reader', side_effect=lambda: order.append('r'))
         writer = Mock(name='writer', side_effect=lambda: order.append('w'))
+        self._mock_poller()
         self.hub.add_reader(10, reader)
         self.hub.add_writer(10, writer)
 
@@ -644,6 +650,7 @@ class test_Hub:
         writer = Mock(name='writer')
         reader = Mock(name='reader',
                       side_effect=lambda: self.hub.remove_writer(10))
+        self._mock_poller()
         self.hub.add_reader(10, reader)
         self.hub.add_writer(10, writer)
 
@@ -655,6 +662,7 @@ class test_Hub:
 
     def test_loop__read_and_write_event_without_writer(self):
         reader = Mock(name='reader')
+        self._mock_poller()
         self.hub.add_reader(10, reader)
 
         with patch.object(self.hub, 'remove_writer') as remove_writer:
@@ -665,6 +673,7 @@ class test_Hub:
 
     def test_loop__read_and_write_event_without_reader(self):
         writer = Mock(name='writer')
+        self._mock_poller()
         self.hub.add_writer(10, writer)
 
         with patch.object(self.hub, 'remove_reader') as remove_reader:
@@ -675,6 +684,7 @@ class test_Hub:
 
     def test_loop__write_event_runs_writer_only(self):
         reader, writer = Mock(name='reader'), Mock(name='writer')
+        self._mock_poller()
         self.hub.add_reader(10, reader)
         self.hub.add_writer(10, writer)
 
@@ -685,6 +695,7 @@ class test_Hub:
 
     def test_loop__error_event_runs_reader(self):
         reader = Mock(name='reader')
+        self._mock_poller()
         self.hub.add_reader(10, reader)
 
         self._loop_once_with_event(10, ERR)
@@ -693,6 +704,7 @@ class test_Hub:
 
     def test_loop__callback_raising_empty_is_ignored(self):
         reader = Mock(name='reader', side_effect=Empty())
+        self._mock_poller()
         self.hub.add_reader(10, reader)
 
         self._loop_once_with_event(10, READ)
@@ -707,6 +719,7 @@ class test_Hub:
             steps.append(1)
             yield
 
+        self._mock_poller()
         self.hub.add_reader(10, gen())
 
         self._loop_once_with_event(10, READ)
@@ -719,6 +732,7 @@ class test_Hub:
             raise OSError(errno.EBADF, 'bad fd')
             yield
 
+        self._mock_poller()
         self.hub.add_reader(10, gen())
 
         self._loop_once_with_event(10, READ)
@@ -730,6 +744,7 @@ class test_Hub:
             raise OSError(errno.EIO, 'io error')
             yield
 
+        self._mock_poller()
         self.hub.add_reader(10, gen())
 
         with pytest.raises(OSError):
@@ -740,6 +755,7 @@ class test_Hub:
             raise RuntimeError('boom')
             yield
 
+        self._mock_poller()
         self.hub.add_reader(10, gen())
 
         with pytest.raises(RuntimeError):
