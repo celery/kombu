@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import socket
 from concurrent.futures import ThreadPoolExecutor
+from queue import Empty
 from unittest.mock import ANY, Mock, call, patch
 
 import pytest
@@ -671,6 +672,79 @@ class test_Hub:
 
         remove_reader.assert_called_once_with(10)
         writer.assert_called_once_with()
+
+    def test_loop__write_event_runs_writer_only(self):
+        reader, writer = Mock(name='reader'), Mock(name='writer')
+        self.hub.add_reader(10, reader)
+        self.hub.add_writer(10, writer)
+
+        self._loop_once_with_event(10, WRITE)
+
+        reader.assert_not_called()
+        writer.assert_called_once_with()
+
+    def test_loop__error_event_runs_reader(self):
+        reader = Mock(name='reader')
+        self.hub.add_reader(10, reader)
+
+        self._loop_once_with_event(10, ERR)
+
+        reader.assert_called_once_with()
+
+    def test_loop__callback_raising_empty_is_ignored(self):
+        reader = Mock(name='reader', side_effect=Empty())
+        self.hub.add_reader(10, reader)
+
+        self._loop_once_with_event(10, READ)
+
+        reader.assert_called_once_with()
+        assert 10 in self.hub.readers
+
+    def test_loop__generator_callback(self):
+        steps = []
+
+        def gen():
+            steps.append(1)
+            yield
+
+        self.hub.add_reader(10, gen())
+
+        self._loop_once_with_event(10, READ)
+        next(self.hub.loop)  # StopIteration from the generator is ignored
+
+        assert steps == [1]
+
+    def test_loop__generator_callback_ebadf_removes_fd(self):
+        def gen():
+            raise OSError(errno.EBADF, 'bad fd')
+            yield
+
+        self.hub.add_reader(10, gen())
+
+        self._loop_once_with_event(10, READ)
+
+        assert 10 not in self.hub.readers
+
+    def test_loop__generator_callback_oserror_propagates(self):
+        def gen():
+            raise OSError(errno.EIO, 'io error')
+            yield
+
+        self.hub.add_reader(10, gen())
+
+        with pytest.raises(OSError):
+            self._loop_once_with_event(10, READ)
+
+    def test_loop__generator_callback_error_removes_fd(self):
+        def gen():
+            raise RuntimeError('boom')
+            yield
+
+        self.hub.add_reader(10, gen())
+
+        with pytest.raises(RuntimeError):
+            self._loop_once_with_event(10, READ)
+        assert 10 not in self.hub.readers
 
     def test__pop_ready_pops_ready_items(self):
         self.hub._ready.add(None)
