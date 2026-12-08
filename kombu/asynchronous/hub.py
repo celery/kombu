@@ -392,6 +392,25 @@ class Hub:
         propagate = self.propagate_errors
         self._loop_thread = threading.get_ident()
 
+        def dispatch(fd, cb, cbargs):
+            if isinstance(cb, generator):
+                try:
+                    next(cb)
+                except OSError as exc:
+                    if exc.errno != errno.EBADF:
+                        raise
+                    hub_remove(fd)
+                except StopIteration:
+                    pass
+                except Exception:
+                    hub_remove(fd)
+                    raise
+            else:
+                try:
+                    cb(*cbargs)
+                except Empty:
+                    pass
+
         while 1:
             todo = self._pop_ready()
 
@@ -453,23 +472,7 @@ class Hub:
                         self.remove(fd)
                         continue
 
-                    if isinstance(cb, generator):
-                        try:
-                            next(cb)
-                        except OSError as exc:
-                            if exc.errno != errno.EBADF:
-                                raise
-                            hub_remove(fd)
-                        except StopIteration:
-                            pass
-                        except Exception:
-                            hub_remove(fd)
-                            raise
-                    else:
-                        try:
-                            cb(*cbargs)
-                        except Empty:
-                            pass
+                    dispatch(fd, cb, cbargs)
                 if to_consolidate:
                     consolidate_callback(to_consolidate)
             else:
