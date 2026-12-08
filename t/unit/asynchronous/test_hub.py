@@ -372,6 +372,51 @@ class test_Hub:
         assert 2 in self.hub.consolidate
         assert self.hub.writers[2] is None
 
+    def test_add_merges_reader_and_writer_flags(self):
+        poller = self.hub.poller = Mock(name='hub.poller')
+        read_cb = Mock(name='read_cb')
+        write_cb = Mock(name='write_cb')
+
+        self.hub.add(5, read_cb, READ | ERR)
+        self.hub.add(5, write_cb, WRITE)
+
+        poller.register.assert_has_calls([
+            call(5, READ | ERR),
+            call(5, READ | ERR | WRITE),
+        ])
+        assert self.hub.readers[5] == (read_cb, ())
+        assert self.hub.writers[5] == (write_cb, ())
+
+    def test_add_merges_writer_and_reader_flags(self):
+        poller = self.hub.poller = Mock(name='hub.poller')
+        read_cb = Mock(name='read_cb')
+        write_cb = Mock(name='write_cb')
+
+        self.hub.add(5, write_cb, WRITE)
+        self.hub.add(5, read_cb, READ | ERR)
+
+        poller.register.assert_has_calls([
+            call(5, WRITE),
+            call(5, READ | ERR | WRITE),
+        ])
+        assert self.hub.readers[5] == (read_cb, ())
+        assert self.hub.writers[5] == (write_cb, ())
+
+    def test_add_merges_reader_with_plain_read_flag(self):
+        poller = self.hub.poller = Mock(name='hub.poller')
+        read_cb = Mock(name='read_cb')
+        write_cb = Mock(name='write_cb')
+
+        self.hub.add(5, read_cb, READ)
+        self.hub.add(5, write_cb, WRITE)
+
+        poller.register.assert_has_calls([
+            call(5, READ),
+            call(5, READ | ERR | WRITE),
+        ])
+        assert self.hub.readers[5] == (read_cb, ())
+        assert self.hub.writers[5] == (write_cb, ())
+
     @patch('kombu.asynchronous.hub.logger')
     def test_on_callback_error(self, logger):
         self.hub.on_callback_error(Mock(name='callback'), KeyError())
