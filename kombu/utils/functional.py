@@ -54,6 +54,12 @@ class LRUCache(UserDict):
     """
 
     def __init__(self, limit=None):
+        # A negative limit made every insert try to evict from an empty
+        # cache (a bare StopIteration from __setitem__, KeyError from
+        # update). None and 0 still mean "no limit".
+        if limit is not None and limit < 0:
+            raise ValueError(
+                f'limit must be non-negative or None, got {limit!r}')
         self.limit = limit
         self.mutex = threading.RLock()
         self.data = OrderedDict()
@@ -66,7 +72,11 @@ class LRUCache(UserDict):
     def update(self, *args, **kwargs):
         with self.mutex:
             data, limit = self.data, self.limit
-            data.update(*args, **kwargs)
+            for key, value in dict(*args, **kwargs).items():
+                # writing a key counts as using it, so an existing key
+                # moves to the most recently used end, as in __setitem__.
+                data[key] = value
+                data.move_to_end(key)
             if limit and len(data) > limit:
                 # pop additional items in case limit exceeded
                 for _ in range(len(data) - limit):
@@ -118,8 +128,11 @@ class LRUCache(UserDict):
             # so evicting for it would shrink the cache below the limit and
             # throw away an unrelated key. ``update`` already gets this
             # right, it only trims once the data has actually grown.
-            if (key not in self.data and
-                    self.limit and len(self.data) >= self.limit):
+            if key in self.data:
+                # overwriting counts as a use: make it the most recently
+                # used key instead of leaving it next in line for eviction.
+                self.data.move_to_end(key)
+            elif self.limit and len(self.data) >= self.limit:
                 self.data.pop(next(iter(self.data)))
             self.data[key] = value
 
@@ -155,7 +168,9 @@ class LRUCache(UserDict):
         with self.mutex:
             # this acts as memcached does- store as a string, but return a
             # integer as long as it exists and we can cast it
-            newval = int(self.data.pop(key)) + delta
+            # Read before writing: popping first lost the key when the
+            # value could not be cast to an int.
+            newval = int(self.data[key]) + delta
             self[key] = str(newval)
             return newval
 
