@@ -351,6 +351,20 @@ class test_Channel:
 
         assert c.get_table('e') == [('k', None, 'q2')]
 
+    def test_queue_delete__exchange_already_deleted(self):
+        c = self.channel
+        c._delete = Mock(name='_delete')
+        e, q = 'qdel_gone_e', 'qdel_gone_q'
+        c.exchange_declare(e, 'direct')
+        c.queue_declare(q)
+        c.queue_bind(q, e, 'k')
+        c.state.exchanges.pop(e)  # no routing table left to update
+
+        c.queue_delete(q)
+
+        c._delete.assert_called_once_with(q, e, 'k', None, q)
+        assert not c.state.has_binding(q, e, 'k')
+
     def test_queue_delete_redeclare_rebind_keeps_single_entry(self):
         # The memory transport's state is shared between tests, so use
         # names no other test uses and only look at this exchange.
