@@ -443,18 +443,26 @@ class Hub:
                         continue
                     cb = cbargs = None
 
-                    if event & READ:
-                        try:
-                            cb, cbargs = readers[fd]
-                        except KeyError:
-                            self.remove_reader(fd)
-                            continue
-                    elif event & WRITE:
-                        try:
-                            cb, cbargs = writers[fd]
-                        except KeyError:
-                            self.remove_writer(fd)
-                            continue
+                    if event & (READ | WRITE):
+                        # An fd registered for both directions can report
+                        # both bits in one event: run the reader, then the
+                        # writer.  The writer is looked up after the reader
+                        # has run, since the reader may remove or replace it.
+                        if event & READ:
+                            try:
+                                cb, cbargs = readers[fd]
+                            except KeyError:
+                                self.remove_reader(fd)
+                            else:
+                                dispatch(fd, cb, cbargs)
+                        if event & WRITE:
+                            try:
+                                cb, cbargs = writers[fd]
+                            except KeyError:
+                                self.remove_writer(fd)
+                            else:
+                                dispatch(fd, cb, cbargs)
+                        continue
                     elif event & ERR:
                         general_error = True
                     else:
