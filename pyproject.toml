@@ -4,21 +4,53 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "kombu"
+description = "Messaging library for Python."
+readme = "README.rst"
 requires-python = ">=3.10"
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]
+authors = [
+    {name = "Ask Solem", email = "auvipy@gmail.com"},
+]
+keywords = [
+    "messaging",
+    "message",
+    "amqp",
+    "rabbitmq",
+    "redis",
+    "actor",
+    "producer",
+    "consumer",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python :: Implementation :: PyPy",
+    "Intended Audience :: Developers",
+    "Topic :: Communications",
+    "Topic :: System :: Distributed Computing",
+    "Topic :: System :: Networking",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
 # These fields are still supplied by setup.py.
 dynamic = [
     "version",
-    "description",
-    "readme",
-    "keywords",
-    "authors",
-    "urls",
     "dependencies",
     "optional-dependencies",
-    "classifiers",
 ]
+
+[project.urls]
+Homepage = "https://kombu.readthedocs.io"
+Source = "https://github.com/celery/kombu"
 
 [tool.setuptools]
 # Preserve setup.py's default until package configuration is migrated.
