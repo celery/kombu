@@ -410,6 +410,10 @@ class Channel(virtual.Channel):
     def __init__(self, *args, **kwargs):
         if boto3 is None:
             raise ImportError('boto3 is not installed')
+        # Predefined queue name => expiry of the STS credentials its client
+        # was created with. Kept per queue: refreshing one queue's client
+        # does not renew the credentials of the other queues' clients.
+        self._sts_expirations = {}
         super().__init__(*args, **kwargs)
         self._validate_predifined_queues()
 
@@ -1249,7 +1253,7 @@ class Channel(virtual.Channel):
         if self.is_sts_token_refresh_required(
             name=queue,
             client_map=self._predefined_queue_clients,
-            expire_time=getattr(self, "sts_expiration", None),
+            expire_time=self._sts_expirations.get(queue),
         ):
             return self._new_predefined_queue_client_with_sts_session(queue, region)
 
@@ -1303,6 +1307,7 @@ class Channel(virtual.Channel):
         # Handle STS token refresh
         sts_creds = self.get_sts_credentials()
         self.sts_expiration = sts_creds["Expiration"]
+        self._sts_expirations[queue] = sts_creds["Expiration"]
 
         # Get new client and return it
         c = self._predefined_queue_clients[queue] = self.new_sqs_client(

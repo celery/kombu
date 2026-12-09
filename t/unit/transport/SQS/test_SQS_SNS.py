@@ -415,7 +415,9 @@ class test_SNS:
 
         create_session_mock = Mock()
         sns_fanout._create_boto_client_with_sts_session = create_session_mock
-        sns_fanout.sts_expiration = datetime.now(timezone.utc) - timedelta(minutes=1)
+        sns_fanout._sts_expirations = {
+            exchange_name: datetime.now(timezone.utc) - timedelta(minutes=1)
+        }
 
         client_mock = Mock()
         sns_fanout._predefined_clients = {"test_exchange": client_mock}
@@ -436,7 +438,9 @@ class test_SNS:
 
         create_session_mock = Mock()
         sns_fanout._create_boto_client_with_sts_session = create_session_mock
-        sns_fanout.sts_expiration = datetime.now(timezone.utc) + timedelta(minutes=1)
+        sns_fanout._sts_expirations = {
+            exchange_name: datetime.now(timezone.utc) + timedelta(minutes=1)
+        }
         client_mock = Mock()
 
         sns_fanout._predefined_clients = {"another-exchange": client_mock}
@@ -457,7 +461,9 @@ class test_SNS:
 
         create_session_mock = Mock()
         sns_fanout._create_boto_client_with_sts_session = create_session_mock
-        sns_fanout.sts_expiration = datetime.now(timezone.utc) + timedelta(minutes=1)
+        sns_fanout._sts_expirations = {
+            exchange_name: datetime.now(timezone.utc) + timedelta(minutes=1)
+        }
         client_mock = Mock()
 
         sns_fanout._predefined_clients = {exchange_name: client_mock}
@@ -468,6 +474,46 @@ class test_SNS:
         # Assert
         assert create_session_mock.call_count == 0
         assert result is client_mock
+
+    def test_sts_session_expired_with_multiple_predefined_exchanges(
+        self, sns_fanout, freezer
+    ):
+        # Arrange
+        sns_fanout.channel.predefined_exchanges = {
+            "exchange-1": {"arn": "arn-1"},
+            "exchange-2": {"arn": "arn-2"},
+        }
+        sns_fanout.channel.connection.client.transport_options = {
+            "sts_role_arn": "test_arn"
+        }
+        expirations = {}
+
+        def get_sts_credentials():
+            key = f"key-{len(expirations)}"
+            expirations[key] = datetime.now(timezone.utc) + timedelta(minutes=15)
+            return {
+                "AccessKeyId": key,
+                "SecretAccessKey": "secret",
+                "SessionToken": "token",
+                "Expiration": expirations[key],
+            }
+
+        sns_fanout.channel.get_sts_credentials = get_sts_credentials
+        # Each client is the credentials it was created with.
+        sns_fanout._create_boto_client = lambda **kwargs: kwargs
+
+        sns_fanout.get_client("exchange-1")
+        sns_fanout.get_client("exchange-2")
+        freezer.tick(timedelta(minutes=16))
+        sns_fanout.get_client("exchange-1")
+
+        # Act
+        client = sns_fanout.get_client("exchange-2")
+
+        # Assert
+        assert expirations[client["access_key_id"]] > datetime.now(timezone.utc)
+        assert sns_fanout.get_client("exchange-1") is not client
+        assert len(expirations) == 4
 
     def test_create_boto_client_with_sts_session(
         self, sns_fanout, mock_sts_credentials
@@ -488,6 +534,9 @@ class test_SNS:
 
         # Check class vars have been updated
         assert sns_fanout.sts_expiration == mock_sts_credentials["Expiration"]
+        assert sns_fanout._sts_expirations == {
+            exchange_name: mock_sts_credentials["Expiration"]
+        }
         assert sns_fanout._predefined_clients[exchange_name] == boto_client_mock
 
         # Check calls
