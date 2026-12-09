@@ -1,0 +1,2 @@
+boto3>=1.44.16; sys_platform != 'win32'
+botocore>=1.29.143; sys_platform != 'win32'

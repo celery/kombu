@@ -109,6 +109,7 @@ setup(
         'yaml': extras('yaml.txt'),
         'redis': extras('redis.txt'),
         'mongodb': extras('mongodb.txt'),
+        'aws': extras('aws.txt'),
         'sqs': extras('sqs.txt'),
         'gcpubsub': extras('gcpubsub.txt'),
         'zookeeper': extras('zookeeper.txt'),
