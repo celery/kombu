@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 from pathlib import Path
 
 import setuptools
@@ -39,30 +38,12 @@ finally:
     meta_fh.close()
 
 
-# --
-
-
-def fullsplit(path, result=None):
-    if result is None:
-        result = []
-    head, tail = os.path.split(path)
-    if head == '':
-        return [tail] + result
-    if head == path:
-        return result
-    return fullsplit(head, [tail] + result)
-
-
 README = Path(__file__).with_name("README.rst")
 
 if README.exists():
     long_description = README.read_text(encoding="utf-8")
 else:
     long_description = "See https://pypi.org/project/kombu/"
-
-# -*- Installation Requires -*-
-py_version = sys.version_info
-is_pypy = hasattr(sys, 'pypy_version_info')
 
 
 def strip_comments(line):
