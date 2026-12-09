@@ -676,6 +676,147 @@ def test_close_not_undone_by_concurrent_store(mock_queue: MockQueue):
         channel._queue_cache.clear()
 
 
+def test_store_closes_dropped_sender():
+    """GH issue #2872 (follow-up): store() must not silently drop a
+    sender it does not keep — the loser is closed, not leaked."""
+    kept = MagicMock()
+    obj = azureservicebus.SendReceive(sender=kept)
+
+    dropped = MagicMock()
+    assert obj.store(sender=dropped) is True
+    assert obj.sender is kept
+    dropped.close.assert_called_once()
+    kept.close.assert_not_called()
+
+
+def test_store_does_not_close_sender_it_already_holds():
+    """Storing the very sender the container already holds is a
+    no-op, not a self-close."""
+    sender = MagicMock()
+    obj = azureservicebus.SendReceive(sender=sender)
+
+    assert obj.store(sender=sender) is True
+    assert obj.sender is sender
+    sender.close.assert_not_called()
+
+
+def test_take_sender_empties_slot_for_next_store(mock_queue: MockQueue):
+    """GH issue #2872 (follow-up): _reset_cached_sender() takes the
+    sender under the lock, so a store landing after the take fills
+    the emptied slot instead of being dropped."""
+    channel = mock_queue.channel
+    old_sender = MagicMock()
+    obj = channel._add_queue_to_cache("q", sender=old_sender)
+
+    assert obj.take_sender() is old_sender
+    assert obj.sender is None
+    assert obj.take_sender() is None
+
+    fresh_sender = MagicMock()
+    assert channel._add_queue_to_cache("q", sender=fresh_sender) is obj
+    assert obj.sender is fresh_sender
+    fresh_sender.close.assert_not_called()
+
+
+def test_reset_cached_sender_not_undone_by_concurrent_store(
+    mock_queue: MockQueue,
+):
+    """GH issue #2872 (follow-up): a store racing _reset_cached_sender()
+    must neither resurrect the old sender nor leak the fresh one."""
+    channel = mock_queue.channel
+
+    for _ in range(50):
+        old_sender = MagicMock()
+        obj = channel._add_queue_to_cache("q", sender=old_sender)
+        fresh_sender = MagicMock()
+        barrier = threading.Barrier(2)
+
+        def resetter():
+            barrier.wait()
+            channel._reset_cached_sender("q")
+
+        def storer():
+            barrier.wait()
+            channel._add_queue_to_cache("q", sender=fresh_sender)
+
+        threads = [threading.Thread(target=resetter),
+                   threading.Thread(target=storer)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+
+        old_sender.close.assert_called_once()
+        live = channel._queue_cache["q"]
+        assert live is obj
+        if live.sender is fresh_sender:
+            fresh_sender.close.assert_not_called()
+        else:
+            # Store landed before the take: the take closed the old
+            # sender and store() closed the dropped fresh one.
+            assert live.sender is None
+            fresh_sender.close.assert_called_once()
+        channel._queue_cache.clear()
+
+
+def test_add_queue_to_cache_installs_one_container_under_concurrency(
+    mock_queue: MockQueue,
+):
+    """GH issue #2872 (follow-up): two threads racing first use must
+    end up with one container; the loser's sender is closed, not
+    leaked into a discarded container."""
+    channel = mock_queue.channel
+    senders = [MagicMock(), MagicMock()]
+    barrier = threading.Barrier(2)
+    results = []
+
+    def adder(sender):
+        barrier.wait()
+        results.append(channel._add_queue_to_cache("q", sender=sender))
+
+    threads = [threading.Thread(target=adder, args=(s,)) for s in senders]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+
+    assert results[0] is results[1]
+    live = channel._queue_cache["q"]
+    assert live is results[0]
+    assert live.sender in senders
+    dropped = next(s for s in senders if s is not live.sender)
+    dropped.close.assert_called_once()
+    live.sender.close.assert_not_called()
+
+
+def test_add_queue_to_cache_replaces_closed_container_once_under_concurrency(
+    mock_queue: MockQueue,
+):
+    """GH issue #2872 (follow-up): two threads racing to replace a
+    concurrently closed container must still agree on one fresh
+    container, with the loser's sender closed."""
+    channel = mock_queue.channel
+    obj = channel._add_queue_to_cache("q", sender=MagicMock())
+    obj.close()
+
+    senders = [MagicMock(), MagicMock()]
+    barrier = threading.Barrier(2)
+    results = []
+
+    def adder(sender):
+        barrier.wait()
+        results.append(channel._add_queue_to_cache("q", sender=sender))
+
+    threads = [threading.Thread(target=adder, args=(s,)) for s in senders]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+
+    assert results[0] is results[1]
+    assert results[0] is not obj
+    live = channel._queue_cache["q"]
+    assert live is results[0]
+    assert live.sender in senders
+    dropped = next(s for s in senders if s is not live.sender)
+    dropped.close.assert_called_once()
+    live.sender.close.assert_not_called()
+
+
 def test_basic_ack_lock_lost_logs_warning_and_rejects(mock_queue: MockQueue, caplog):
     """Regression: lock-lost ack failures must be logged, not silent."""
     mock_queue.producer.publish("test message")
