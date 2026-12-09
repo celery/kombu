@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from itertools import count
 from threading import local
-from typing import TYPE_CHECKING
+from typing import (TYPE_CHECKING, Callable, Iterable, Protocol, Self,
+                    TypedDict, Unpack)
 
 from .common import maybe_declare
 from .compression import compress
@@ -17,21 +18,55 @@ from .utils.functional import ChannelPromise, maybe_list
 if TYPE_CHECKING:
     from types import TracebackType
 
+    from .connection import Connection
+    from .message import Message
+    from .transport._types import Channel
+
 __all__ = ('Exchange', 'Queue', 'Producer', 'Consumer')
 
 DEFAULT_BATCH_SIZE = 1000
 
 
+class _RetryPolicy(TypedDict, total=False):
+    errback: Callable[[Exception, float], object] | None
+    max_retries: int | None
+    interval_start: float
+    interval_step: float
+    interval_max: float
+    on_revive: Callable[[Channel], object] | None
+    retry_errors: tuple[type[Exception], ...] | None
+
+
+class _PublishOptions(TypedDict):
+    exchange: str
+    routing_key: str
+    mandatory: bool
+    immediate: bool
+    timeout: float | None
+    confirm_timeout: float | None
+
+
+class _PublishBatch(Protocol):
+    channel: Channel
+
+    def publish(
+        self, message: object, **kwargs: Unpack[_PublishOptions]
+    ) -> object: ...
+    def flush(self) -> None: ...
+    def discard(self) -> None: ...
+    def close(self) -> None: ...
+
+
 class _ProducerBatchState:
     """State shared by nested batch contexts in one producer thread."""
 
-    def __init__(self, max_size):
+    def __init__(self, max_size: int) -> None:
         self.max_size = max_size
         self.aborted = False
-        self.session = None
+        self.session: _PublishBatch | None = None
         self.immediate = False
 
-    def _get_session(self, channel):
+    def _get_session(self, channel: Channel) -> _PublishBatch | None:
         if self.immediate:
             return None
         if self.session is None:
@@ -47,7 +82,12 @@ class _ProducerBatchState:
             )
         return self.session
 
-    def publish(self, channel, message, **kwargs):
+    def publish(
+        self,
+        channel: Channel,
+        message: object,
+        **kwargs: Unpack[_PublishOptions],
+    ) -> object:
         if self.aborted:
             raise RuntimeError('Cannot publish through an aborted batch')
         session = self._get_session(channel)
@@ -55,20 +95,20 @@ class _ProducerBatchState:
             return channel.basic_publish(message, **kwargs)
         return session.publish(message, **kwargs)
 
-    def flush(self):
+    def flush(self) -> None:
         if self.aborted:
             raise RuntimeError('Cannot flush an aborted batch')
         if self.session is not None:
             self.session.flush()
 
-    def abort(self):
+    def abort(self) -> None:
         if self.aborted:
             return
         self.aborted = True
         if self.session is not None:
             self.session.discard()
 
-    def close(self):
+    def close(self) -> None:
         if self.session is not None:
             self.session.close()
 
@@ -76,15 +116,15 @@ class _ProducerBatchState:
 class _ProducerBatch:
     """Context manager returned by :meth:`Producer.batch`."""
 
-    def __init__(self, producer, max_size):
+    def __init__(self, producer: Producer, max_size: int) -> None:
         self.producer = producer
         self.max_size = max_size
-        self.state = None
+        self.state: _ProducerBatchState | None = None
         self.is_outermost = False
         self.entered = False
         self.active = False
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         if self.entered:
             raise RuntimeError('Publish batch context cannot be re-entered')
         self.entered = True
@@ -98,12 +138,17 @@ class _ProducerBatch:
         self.state = state
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback):
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
         state = self.state
         if state is None:
             return None
 
-        cleanup_error = None
+        cleanup_error: BaseException | None = None
         try:
             if self.is_outermost:
                 del self.producer._batch_local.current
@@ -132,10 +177,11 @@ class _ProducerBatch:
             raise cleanup_error
         return None
 
-    def flush(self):
+    def flush(self) -> None:
         """Flush messages buffered by the active batch."""
         if not self.active:
             raise RuntimeError('Publish batch context is not active')
+        assert self.state is not None
         self.state.flush()
 
 
@@ -160,58 +206,64 @@ class Producer:
     """
 
     #: Default exchange
-    exchange = None
+    exchange: Exchange
 
     #: Default routing key.
     routing_key = ''
 
     #: Default serializer to use. Default is JSON.
-    serializer = None
+    serializer: str | None = None
 
     #: Default compression method.  Disabled by default.
-    compression = None
+    compression: str | None = None
 
     #: By default, if a default exchange is set,
     #: that exchange will be declare when publishing a message.
     auto_declare = True
 
     #: Basic return callback.
-    on_return = None
+    on_return: Callable[[Exception, str, str, Message], object] | None = None
 
     #: Set if channel argument was a Connection instance (using
     #: default_channel).
-    __connection__ = None
+    __connection__: Connection | None = None
 
-    def __init__(self, channel, exchange=None, routing_key=None,
-                 serializer=None, auto_declare=None, compression=None,
-                 on_return=None):
-        self._channel = channel
-        self.exchange = exchange
+    def __init__(
+        self,
+        channel: Channel | Connection | ChannelPromise | None,
+        exchange: Exchange | None = None,
+        routing_key: str | None = None,
+        serializer: str | None = None,
+        auto_declare: bool | None = None,
+        compression: str | None = None,
+        on_return: Callable[[Exception, str, str, Message], object]
+        | None = None,
+    ) -> None:
+        self._channel: Channel | ChannelPromise | None = None
+        self.exchange = exchange if exchange is not None else Exchange('')
         self.routing_key = routing_key or self.routing_key
         self.serializer = serializer or self.serializer
         self.compression = compression or self.compression
         self.on_return = on_return or self.on_return
         self._channel_promise = None
         self._batch_local = local()
-        if self.exchange is None:
-            self.exchange = Exchange('')
         if auto_declare is not None:
             self.auto_declare = auto_declare
 
-        if self._channel:
-            self.revive(self._channel)
+        if channel:
+            self.revive(channel)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f'<Producer: {self._channel}>'
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[type[Self], tuple[object, ...]]:
         return self.__class__, self.__reduce_args__()
 
-    def __reduce_args__(self):
+    def __reduce_args__(self) -> tuple[object, ...]:
         return (None, self.exchange, self.routing_key, self.serializer,
                 self.auto_declare, self.compression)
 
-    def declare(self):
+    def declare(self) -> None:
         """Declare the exchange.
 
         Note:
@@ -222,14 +274,19 @@ class Producer:
         if self.exchange.name:
             self.exchange.declare()
 
-    def maybe_declare(self, entity, retry=False, **retry_policy):
+    def maybe_declare(
+        self,
+        entity: Exchange | Queue,
+        retry: bool = False,
+        **retry_policy: Unpack[_RetryPolicy],
+    ) -> bool | None:
         """Declare exchange if not already declared during this session."""
         if entity:
             if retry:
                 connection = self.connection
                 on_revive = retry_policy.get('on_revive')
 
-                def revive(channel):
+                def revive(channel: Channel) -> None:
                     if channel.connection.client is connection:
                         self.revive(channel)
                     if on_revive:
@@ -237,9 +294,10 @@ class Producer:
 
                 retry_policy['on_revive'] = revive
             return maybe_declare(entity, self.channel, retry, **retry_policy)
+        return None
 
     @property
-    def supports_batch_publish(self):
+    def supports_batch_publish(self) -> bool:
         """Return whether the active transport can defer batched publishes."""
         connection = self.connection
         if connection is None:
@@ -263,7 +321,7 @@ class Producer:
             )
         return bool(transport_support and configured_support)
 
-    def batch(self, max_size=DEFAULT_BATCH_SIZE):
+    def batch(self, max_size: int = DEFAULT_BATCH_SIZE) -> _ProducerBatch:
         """Group normal :meth:`publish` calls into transport-owned batches.
 
         Unsupported transports retain immediate publication.  A successful
@@ -279,26 +337,48 @@ class Producer:
             raise ValueError('max_size must be a positive integer')
         return _ProducerBatch(self, max_size)
 
-    def _delivery_details(self, exchange, delivery_mode=None,
-                          maybe_delivery_mode=maybe_delivery_mode,
-                          Exchange=Exchange):
+    def _delivery_details(
+        self,
+        exchange: Exchange | str,
+        delivery_mode: str | int | None = None,
+        maybe_delivery_mode: Callable[
+            [str | int | None], int
+        ] = maybe_delivery_mode,
+        Exchange: type[Exchange] = Exchange,
+    ) -> tuple[str, int]:
         if isinstance(exchange, Exchange):
             return exchange.name, maybe_delivery_mode(
                 delivery_mode or exchange.delivery_mode,
             )
         # exchange is string, so inherit the delivery
         # mode of our default exchange.
+        assert isinstance(exchange, str)
         return exchange, maybe_delivery_mode(
             delivery_mode or self.exchange.delivery_mode,
         )
 
-    def publish(self, body, routing_key=None, delivery_mode=None,
-                mandatory=False, immediate=False, priority=0,
-                content_type=None, content_encoding=None, serializer=None,
-                headers=None, compression=None, exchange=None, retry=False,
-                retry_policy=None, declare=None, expiration=None, timeout=None,
-                confirm_timeout=None,
-                **properties):
+    def publish(
+        self,
+        body: object,
+        routing_key: str | None = None,
+        delivery_mode: str | int | None = None,
+        mandatory: bool = False,
+        immediate: bool = False,
+        priority: int = 0,
+        content_type: str | None = None,
+        content_encoding: str | None = None,
+        serializer: str | None = None,
+        headers: dict[str, object] | None = None,
+        compression: str | None = None,
+        exchange: Exchange | str | None = None,
+        retry: bool = False,
+        retry_policy: _RetryPolicy | None = None,
+        declare: list[Exchange | Queue] | None = None,
+        expiration: float | None = None,
+        timeout: float | None = None,
+        confirm_timeout: float | None = None,
+        **properties: object,
+    ) -> object:
         """Publish message to the specified exchange.
 
         Arguments:
@@ -358,17 +438,34 @@ class Producer:
                 declare.append(self.exchange)
 
         if retry:
-            self.connection.transport_options.update(retry_policy)
-            _publish = self.connection.ensure(self, _publish, **retry_policy)
+            connection = self.connection
+            assert connection is not None
+            connection.transport_options.update(retry_policy)
+            _publish = connection.ensure(self, _publish, **retry_policy)
         return _publish(
             body, priority, content_type, content_encoding,
             headers, properties, routing_key, mandatory, immediate,
             exchange_name, declare, timeout, confirm_timeout, retry, retry_policy
         )
 
-    def _publish(self, body, priority, content_type, content_encoding,
-                 headers, properties, routing_key, mandatory,
-                 immediate, exchange, declare, timeout=None, confirm_timeout=None, retry=False, retry_policy=None):
+    def _publish(
+        self,
+        body: object,
+        priority: int,
+        content_type: str | None,
+        content_encoding: str | None,
+        headers: dict[str, object],
+        properties: dict[str, object],
+        routing_key: str,
+        mandatory: bool,
+        immediate: bool,
+        exchange: str,
+        declare: list[Exchange | Queue],
+        timeout: float | None = None,
+        confirm_timeout: float | None = None,
+        retry: bool = False,
+        retry_policy: _RetryPolicy | None = None,
+    ) -> object:
         retry_policy = {} if retry_policy is None else retry_policy
         if declare:
             maybe_declare = self.maybe_declare
@@ -385,7 +482,7 @@ class Producer:
         reply_to = properties.get('reply_to')
         if isinstance(reply_to, Queue):
             properties['reply_to'] = reply_to.name
-        publish_kwargs = {
+        publish_kwargs: _PublishOptions = {
             'exchange': exchange,
             'routing_key': routing_key,
             'mandatory': mandatory,
@@ -398,7 +495,7 @@ class Producer:
             return batch.publish(channel, message, **publish_kwargs)
         return channel.basic_publish(message, **publish_kwargs)
 
-    def _get_channel(self):
+    def _get_channel(self) -> Channel | None:
         channel = self._channel
         if isinstance(channel, ChannelPromise):
             channel = self._channel = channel()
@@ -407,12 +504,12 @@ class Producer:
                 channel.events['basic_return'].add(self.on_return)
         return channel
 
-    def _set_channel(self, channel):
+    def _set_channel(self, channel: Channel | ChannelPromise | None) -> None:
         self._channel = channel
 
     channel = property(_get_channel, _set_channel)
 
-    def revive(self, channel):
+    def revive(self, channel: Channel | Connection | ChannelPromise) -> None:
         """Revive the producer after connection loss."""
         if is_connection(channel):
             connection = channel
@@ -423,19 +520,20 @@ class Producer:
             self.exchange = self.exchange(channel)
         else:
             # Channel already concrete
+            channel = maybe_channel(channel)
             self._channel = channel
             if self.on_return:
                 self._channel.events['basic_return'].add(self.on_return)
             self.exchange = self.exchange(channel)
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(
         self,
         exc_type: type[BaseException] | None,
         exc_val: BaseException | None,
-        exc_tb: TracebackType | None
+        exc_tb: TracebackType | None,
     ) -> None:
         # In case the connection is part of a pool it needs to be
         # replaced in case of an exception
@@ -445,13 +543,20 @@ class Producer:
 
         self.release()
 
-    def release(self):
+    def release(self) -> None:
         pass
 
     close = release
 
-    def _prepare(self, body, serializer=None, content_type=None,
-                 content_encoding=None, compression=None, headers=None):
+    def _prepare(
+        self,
+        body: object,
+        serializer: str | None = None,
+        content_type: str | None = None,
+        content_encoding: str | None = None,
+        compression: str | None = None,
+        headers: dict[str, object] | None = None,
+    ) -> tuple[object, str | None, str | None]:
 
         # No content_type? Then we're serializing the data internally.
         if not content_type:
@@ -472,16 +577,17 @@ class Producer:
                 content_encoding = 'binary'
 
         if compression:
+            assert headers is not None
             body, headers['compression'] = compress(body, compression)
 
         return body, content_type, content_encoding
 
     @property
-    def connection(self):
+    def connection(self) -> Connection | None:
         try:
             return self.__connection__ or self.channel.connection.client
         except AttributeError:
-            pass
+            return None
 
 
 class Consumer:
@@ -502,11 +608,7 @@ class Consumer:
     ContentDisallowed = ContentDisallowed
 
     #: The connection/channel to use for this consumer.
-    channel = None
-
-    #: A single :class:`~kombu.Queue`, or a list of queues to
-    #: consume from.
-    queues = None
+    channel: Channel
 
     #: Flag for automatic message acknowledgment.
     #: If enabled the messages are automatically acknowledged by the
@@ -514,7 +616,7 @@ class Consumer:
     #: have no control of when the message is removed.
     #:
     #: Disabled by default.
-    no_ack = None
+    no_ack: bool | None = None
 
     #: By default all entities will be declared at instantiation, if you
     #: want to handle this manually you can set this to :const:`False`.
@@ -525,7 +627,7 @@ class Consumer:
     #: The signature of the callbacks must take two arguments:
     #: `(body, message)`, which is the decoded message body and
     #: the :class:`~kombu.Message` instance.
-    callbacks = None
+    callbacks: list[Callable[[object, Message], object]] | None = None
 
     #: Optional function called whenever a message is received.
     #:
@@ -543,14 +645,14 @@ class Consumer:
     #: Also note that the ``message.body`` attribute, which is the raw
     #: contents of the message body, may in some cases be a read-only
     #: :class:`buffer` object.
-    on_message = None
+    on_message: Callable[[Message], object] | None = None
 
     #: Callback called when a message can't be decoded.
     #:
     #: The signature of the callback must take two arguments: `(message,
     #: exc)`, which is the message that can't be decoded and the exception
     #: that occurred while trying to decode it.
-    on_decode_error = None
+    on_decode_error: Callable[[Message, Exception], object] | None = None
 
     #: List of accepted content-types.
     #:
@@ -559,31 +661,41 @@ class Consumer:
     #: By default all content-types are accepted, but not if
     #: :func:`kombu.disable_untrusted_serializers` was called,
     #: in which case only json is allowed.
-    accept = None
+    accept: set[str] | None = None
 
     #: Initial prefetch count
     #:
     #: If set, the consumer will set the prefetch_count QoS value at startup.
     #: Can also be changed using :meth:`qos`.
-    prefetch_count = None
+    prefetch_count: int | None = None
 
     #: Mapping of queues we consume from.
-    _queues = None
+    _queues: dict[str, Queue]
 
     _tags = count(1)  # global
 
-    def __init__(self, channel, queues=None, no_ack=None, auto_declare=None,
-                 callbacks=None, on_decode_error=None, on_message=None,
-                 accept=None, prefetch_count=None, tag_prefix=None):
-        self.channel = channel
+    def __init__(
+        self,
+        channel: Channel | Connection,
+        queues: Queue | Iterable[Queue] | None = None,
+        no_ack: bool | None = None,
+        auto_declare: bool | None = None,
+        callbacks: list[Callable[[object, Message], object]] | None = None,
+        on_decode_error: Callable[[Message, Exception], object] | None = None,
+        on_message: Callable[[Message], object] | None = None,
+        accept: Iterable[str] | None = None,
+        prefetch_count: int | None = None,
+        tag_prefix: str | None = None,
+    ) -> None:
+        self.channel = maybe_channel(channel)
         self.queues = maybe_list(queues or [])
         self.no_ack = self.no_ack if no_ack is None else no_ack
         self.callbacks = (self.callbacks or [] if callbacks is None
                           else callbacks)
         self.on_message = on_message
         self.tag_prefix = tag_prefix
-        self._active_tags = {}
-        self._active_queue_no_ack = {}
+        self._active_tags: dict[str, str] = {}
+        self._active_queue_no_ack: dict[str, bool | None] = {}
         if auto_declare is not None:
             self.auto_declare = auto_declare
         if on_decode_error is not None:
@@ -595,14 +707,15 @@ class Consumer:
             self.revive(self.channel)
 
     @property
-    def queues(self):  # noqa
+    def queues(self) -> list[Queue]:
+        """The queues to consume from."""
         return list(self._queues.values())
 
     @queues.setter
-    def queues(self, queues):
+    def queues(self, queues: Iterable[Queue]) -> None:
         self._queues = {q.name: q for q in queues}
 
-    def revive(self, channel):
+    def revive(self, channel: Channel | Connection) -> None:
         """Revive consumer after connection loss."""
         previous_no_ack = self._active_queue_no_ack.copy()
         self._active_tags.clear()
@@ -625,7 +738,7 @@ class Consumer:
         # actually being consumed from before (not merely registered).
         self._consume_previously_active(previous_no_ack)
 
-    def declare(self):
+    def declare(self) -> None:
         """Declare queues, exchanges and bindings.
 
         Note:
@@ -636,7 +749,9 @@ class Consumer:
         for queue in self._queues.values():
             queue.declare()
 
-    def register_callback(self, callback):
+    def register_callback(
+        self, callback: Callable[[object, Message], object]
+    ) -> None:
         """Register a new callback to be called when a message is received.
 
         Note:
@@ -645,9 +760,10 @@ class Consumer:
             `(body, message)`, which is the decoded message body
             and the :class:`~kombu.Message` instance.
         """
+        assert self.callbacks is not None
         self.callbacks.append(callback)
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         self.consume()
         return self
 
@@ -655,7 +771,7 @@ class Consumer:
         self,
         exc_type: type[BaseException] | None,
         exc_val: BaseException | None,
-        exc_tb: TracebackType | None
+        exc_tb: TracebackType | None,
     ) -> None:
         if self.channel and self.channel.connection:
             conn_errors = self.channel.connection.client.connection_errors
@@ -665,7 +781,7 @@ class Consumer:
                 except Exception:
                     pass
 
-    def add_queue(self, queue):
+    def add_queue(self, queue: Queue) -> Queue:
         """Add a queue to the list of queues to consume from.
 
         Note:
@@ -679,7 +795,7 @@ class Consumer:
         self._queues[queue.name] = queue
         return queue
 
-    def consume(self, no_ack=None):
+    def consume(self, no_ack: bool | None = None) -> None:
         """Start consuming messages.
 
         Can be called multiple times, but note that while it
@@ -696,7 +812,9 @@ class Consumer:
             {queue.name: no_ack for queue in self._queues.values()}
         )
 
-    def _consume_previously_active(self, active_no_ack):
+    def _consume_previously_active(
+        self, active_no_ack: dict[str, bool | None]
+    ) -> None:
         """Start consuming only from the given, previously active queues.
 
         Unlike :meth:`consume`, this will not start consuming from
@@ -713,7 +831,7 @@ class Consumer:
         # thin wrapper kept for readability/intent at the revive() call site
         self._consume_queues(active_no_ack)
 
-    def _consume_queues(self, no_ack_by_queue):
+    def _consume_queues(self, no_ack_by_queue: dict[str, bool | None]) -> None:
         queues = [
             q for q in self._queues.values() if q.name in no_ack_by_queue
         ]
@@ -728,7 +846,7 @@ class Consumer:
             T, no_ack=no_ack_by_queue[T.name], nowait=False
         )
 
-    def cancel(self):
+    def cancel(self) -> None:
         """End all active queue consumers.
 
         Note:
@@ -744,7 +862,7 @@ class Consumer:
 
     close = cancel
 
-    def cancel_by_queue(self, queue):
+    def cancel_by_queue(self, queue: Queue | str) -> None:
         """Cancel consumer by queue name."""
         qname = queue.name if isinstance(queue, Queue) else queue
         self._active_queue_no_ack.pop(qname, None)
@@ -757,14 +875,14 @@ class Consumer:
         finally:
             self._queues.pop(qname, None)
 
-    def consuming_from(self, queue):
+    def consuming_from(self, queue: Queue | str) -> bool:
         """Return :const:`True` if currently consuming from queue'."""
         name = queue
         if isinstance(queue, Queue):
             name = queue.name
         return name in self._active_tags
 
-    def purge(self):
+    def purge(self) -> int:
         """Purge messages from all queues.
 
         Warning:
@@ -773,7 +891,7 @@ class Consumer:
         """
         return sum(queue.purge() for queue in self._queues.values())
 
-    def flow(self, active):
+    def flow(self, active: bool) -> None:
         """Enable/disable flow from peer.
 
         This is a simple flow-control mechanism that a peer can use
@@ -786,7 +904,12 @@ class Consumer:
         """
         self.channel.flow(active)
 
-    def qos(self, prefetch_size=0, prefetch_count=0, apply_global=False):
+    def qos(
+        self,
+        prefetch_size: int = 0,
+        prefetch_count: int = 0,
+        apply_global: bool = False,
+    ) -> object:
         """Specify quality of service.
 
         The client can request that messages should be sent in
@@ -815,7 +938,7 @@ class Consumer:
                                       prefetch_count,
                                       apply_global)
 
-    def recover(self, requeue=False):
+    def recover(self, requeue: bool = False) -> object:
         """Redeliver unacknowledged messages.
 
         Asks the broker to redeliver all unacknowledged messages
@@ -830,7 +953,7 @@ class Consumer:
         """
         return self.channel.basic_recover(requeue=requeue)
 
-    def receive(self, body, message):
+    def receive(self, body: object, message: Message) -> None:
         """Method called when a message is received.
 
         This dispatches to the registered :attr:`callbacks`.
@@ -850,8 +973,13 @@ class Consumer:
             raise NotImplementedError('Consumer does not have any callbacks')
         [callback(body, message) for callback in callbacks]
 
-    def _basic_consume(self, queue, consumer_tag=None,
-                       no_ack=no_ack, nowait=True):
+    def _basic_consume(
+        self,
+        queue: Queue,
+        consumer_tag: str | None = None,
+        no_ack: bool | None = no_ack,
+        nowait: bool = True,
+    ) -> str:
         tag = self._active_tags.get(queue.name)
         if tag is None:
             no_ack = queue.no_ack if no_ack is None else no_ack
@@ -861,13 +989,13 @@ class Consumer:
                           no_ack=no_ack, nowait=nowait)
         return tag
 
-    def _add_tag(self, queue, consumer_tag=None):
+    def _add_tag(self, queue: Queue, consumer_tag: str | None = None) -> str:
         tag = consumer_tag or '{}{}'.format(
             self.tag_prefix, next(self._tags))
         self._active_tags[queue.name] = tag
         return tag
 
-    def _receive_callback(self, message):
+    def _receive_callback(self, message: Message) -> object:
         accept = self.accept
         on_m, channel, decoded = self.on_message, self.channel, None
         try:
@@ -884,14 +1012,17 @@ class Consumer:
                 raise
             self.on_decode_error(message, exc)
         else:
-            return on_m(message) if on_m else self.receive(decoded, message)
+            if on_m:
+                return on_m(message)
+            self.receive(decoded, message)
+        return None
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f'<{type(self).__name__}: {self.queues}>'
 
     @property
-    def connection(self):
+    def connection(self) -> Connection | None:
         try:
             return self.channel.connection.client
         except AttributeError:
-            pass
+            return None

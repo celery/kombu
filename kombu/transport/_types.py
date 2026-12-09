@@ -11,11 +11,34 @@ from typing import (TYPE_CHECKING, Any, Callable, Literal, Mapping, Protocol,
                     overload)
 
 if TYPE_CHECKING:
+    from kombu.connection import Connection
     from kombu.message import Message
 
 
+class _ChannelConnection(Protocol):
+    @property
+    def client(self) -> Connection: ...
+
+
 class Channel(Protocol):
-    """Channel operations used by exchange and queue declarations."""
+    """Channel operations used by declarations, producers and consumers."""
+
+    @property
+    def connection(self) -> _ChannelConnection: ...
+
+    @property
+    def events(self) -> Mapping[str, set[Callable[..., object]]]: ...
+
+    def flow(self, active: bool = True) -> object: ...
+
+    def basic_qos(
+        self,
+        prefetch_size: int = 0,
+        prefetch_count: int = 0,
+        apply_global: bool = False,
+    ) -> object: ...
+
+    def basic_recover(self, requeue: bool = False) -> object: ...
 
     def close(self) -> object: ...
 
@@ -71,6 +94,8 @@ class Channel(Protocol):
         routing_key: str | None,
         mandatory: bool = False,
         immediate: bool = False,
+        timeout: float | None = None,
+        confirm_timeout: float | None = None,
     ) -> object: ...
 
     def prepare_queue_arguments(
@@ -124,7 +149,7 @@ class Channel(Protocol):
         self,
         queue: str,
         no_ack: bool,
-        callback: Callable[[Message], None] | None,
+        callback: Callable[[Message], object] | None,
         consumer_tag: str,
         nowait: bool = False,
         arguments: dict[str, object] | None = None,
