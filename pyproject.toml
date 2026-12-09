@@ -1,3 +1,140 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kombu"
+description = "Messaging library for Python."
+readme = "README.rst"
+requires-python = ">=3.10"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [
+    {name = "Ask Solem", email = "auvipy@gmail.com"},
+]
+keywords = [
+    "messaging",
+    "message",
+    "amqp",
+    "rabbitmq",
+    "redis",
+    "actor",
+    "producer",
+    "consumer",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python :: Implementation :: PyPy",
+    "Intended Audience :: Developers",
+    "Topic :: Communications",
+    "Topic :: System :: Distributed Computing",
+    "Topic :: System :: Networking",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+# These fields are still supplied by setup.py.
+dynamic = [
+    "version",
+    "dependencies",
+    "optional-dependencies",
+]
+
+[project.urls]
+Homepage = "https://kombu.readthedocs.io"
+Source = "https://github.com/celery/kombu"
+
+[tool.setuptools]
+# Only include explicitly configured package data.
+include-package-data = false
+
+[tool.setuptools.packages.find]
+exclude = ["t", "t.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+kombu = ["py.typed"]
+
+[tool.flake8]
+max-line-length = 117
+extend-ignore = [
+    # classes can be lowercase, arguments and variables can be uppercase
+    # whenever it makes the code more readable.
+    "W504", "N806", "N802", "N801", "N803",
+    # incompatible with black https://github.com/psf/black/issues/315#issuecomment-395457972
+    "E203",
+    # Missing docstring in public method
+    "D102",
+    # Missing docstring in public package
+    "D104",
+    # Missing docstring in magic method
+    "D105",
+    # Missing docstring in __init__
+    "D107",
+    # First line should be in imperative mood; try rephrasing
+    "D401",
+    # No blank lines allowed between a section header and its content
+    "D412",
+    # ambiguous variable name '...'
+    "E741",
+    # ambiguous class definition '...'
+    "E742",
+]
+per-file-ignores = [
+    # docstrings
+    "t/*,setup.py,examples/*,docs/*,extra/*: D",
+]
+
+[tool.isort]
+add_imports = ["from __future__ import annotations"]
+
+[tool.pydocstyle]
+ignore = ["D102", "D107", "D104", "D203", "D105", "D213", "D401", "D413", "D417"]
+
+[tool.pytest.ini_options]
+testpaths = ["t/unit/"]
+python_classes = ["test_*"]
+
+[tool.mypy]
+warn_unused_configs = true
+strict = false
+follow_imports = "skip"
+show_error_codes = true
+disallow_untyped_defs = true
+ignore_missing_imports = true
+files = [
+    "kombu/abstract.py",
+    "kombu/utils/debug.py",
+    "kombu/utils/time.py",
+    "kombu/utils/uuid.py",
+    "t/unit/utils/test_uuid.py",
+    "kombu/utils/text.py",
+    "kombu/exceptions.py",
+    "t/unit/test_exceptions.py",
+    "kombu/clocks.py",
+    "t/unit/test_clocks.py",
+    "kombu/__init__.py",
+    "kombu/asynchronous/__init__.py",
+    "kombu/asynchronous/aws/__init__.py",
+    "kombu/asynchronous/aws/ext.py",
+    "kombu/asynchronous/aws/sqs/__init__.py",
+    "kombu/asynchronous/aws/sqs/ext.py",
+    "kombu/asynchronous/http/__init__.py",
+    "kombu/transport/__init__.py",
+    "kombu/transport/virtual/__init__.py",
+    "kombu/utils/__init__.py",
+    "kombu/matcher.py",
+    "kombu/asynchronous/semaphore.py",
+]
+
 [tool.codespell]
 ignore-words-list = "assertin"
 skip = "./.*,docs/AUTHORS.txt,docs/history/*,docs/spelling_wordlist.txt,Changelog.rst,CONTRIBUTORS.txt,*.key"
