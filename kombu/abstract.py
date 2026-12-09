@@ -78,7 +78,9 @@ class MaybeChannelBound(Object):
     _is_bound = False
 
     #: Defines whether maybe_declare can skip declaring this entity twice.
-    can_cache_declaration = False
+    @property
+    def can_cache_declaration(self) -> bool:
+        return False
 
     def __call__(
         self: _MaybeChannelBoundType, channel: (Channel | Connection)
@@ -93,7 +95,7 @@ class MaybeChannelBound(Object):
         return copy(self).maybe_bind(channel)
 
     def maybe_bind(
-        self: _MaybeChannelBoundType, channel: (Channel | Connection)
+        self: _MaybeChannelBoundType, channel: (Channel | Connection | None)
     ) -> _MaybeChannelBoundType:
         """Bind instance to channel if not already bound."""
         if not self.is_bound and channel:
@@ -118,7 +120,7 @@ class MaybeChannelBound(Object):
     def __repr__(self) -> str:
         return self._repr_entity(type(self).__name__)
 
-    def _repr_entity(self, item: str = '') -> str:
+    def _repr_entity(self, item: object = '') -> str:
         item = item or type(self).__name__
         if self.is_bound:
             return '<{} bound to chan:{}>'.format(

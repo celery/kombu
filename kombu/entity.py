@@ -3,6 +3,14 @@
 from __future__ import annotations
 
 import numbers
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
+
+# Untyped transport methods may return transport-specific values, so their
+# results (including prepared messages) use Any below.
+if TYPE_CHECKING:
+    from .connection import Connection
+    from .message import Message
+    from .transport.virtual import Channel
 
 from .abstract import MaybeChannelBound, Object
 from .exceptions import ContentDisallowed
@@ -18,23 +26,28 @@ __all__ = ('Exchange', 'Queue', 'binding', 'maybe_delivery_mode')
 INTERNAL_EXCHANGE_PREFIX = ('amq.',)
 
 
-def _reprstr(s):
+def _reprstr(s: object) -> str:
     s = repr(s)
     if isinstance(s, str) and s.startswith("u'"):
         return s[2:-1]
     return s[1:-1]
 
 
-def pretty_bindings(bindings):
+def pretty_bindings(bindings: Iterable[binding]) -> str:
     return '[{}]'.format(', '.join(map(str, bindings)))
 
 
 def maybe_delivery_mode(
-        v, modes=None, default=PERSISTENT_DELIVERY_MODE):
+    v: str | int | None,
+    modes: Mapping[str, int] | None = None,
+    default: int = PERSISTENT_DELIVERY_MODE,
+) -> int:
     """Get delivery mode by name (or none if undefined)."""
     modes = DELIVERY_MODES if not modes else modes
     if v:
-        return v if isinstance(v, numbers.Integral) else modes[v]
+        if isinstance(v, (int, numbers.Integral)):
+            return int(v)
+        return modes[v]
     return default
 
 
@@ -141,7 +154,8 @@ class Exchange(MaybeChannelBound):
     durable = True
     auto_delete = False
     passive = False
-    delivery_mode = None
+    delivery_mode: str | int | None = None
+    arguments: dict[str, object] | None
     no_declare = False
 
     attrs = (
@@ -155,21 +169,32 @@ class Exchange(MaybeChannelBound):
         ('no_declare', bool),
     )
 
-    def __init__(self, name='', type='', channel=None, **kwargs):
+    def __init__(
+        self,
+        name: str | None = '',
+        type: str | None = '',
+        channel: Channel | Connection | None = None,
+        **kwargs: object,
+    ) -> None:
         super().__init__(**kwargs)
         self.name = name or self.name
         self.type = type or self.type
         self.maybe_bind(channel)
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         return hash(f'E|{self.name}')
 
-    def _can_declare(self):
+    def _can_declare(self) -> bool | str:
         return not self.no_declare and (
             self.name and not self.name.startswith(
                 INTERNAL_EXCHANGE_PREFIX))
 
-    def declare(self, nowait=False, passive=None, channel=None):
+    def declare(
+        self,
+        nowait: bool = False,
+        passive: bool | None = None,
+        channel: Channel | None = None,
+    ) -> Any:
         """Declare the exchange.
 
         Creates the exchange on the broker, unless passive is set
@@ -187,8 +212,15 @@ class Exchange(MaybeChannelBound):
                 nowait=nowait, passive=passive,
             )
 
-    def bind_to(self, exchange='', routing_key='',
-                arguments=None, nowait=False, channel=None, **kwargs):
+    def bind_to(
+        self,
+        exchange: Exchange | str | None = '',
+        routing_key: str = '',
+        arguments: dict[str, object] | None = None,
+        nowait: bool = False,
+        channel: Channel | None = None,
+        **kwargs: object,
+    ) -> Any:
         """Bind the exchange to another exchange.
 
         Arguments:
@@ -207,8 +239,14 @@ class Exchange(MaybeChannelBound):
             arguments=arguments,
         )
 
-    def unbind_from(self, source='', routing_key='',
-                    nowait=False, arguments=None, channel=None):
+    def unbind_from(
+        self,
+        source: Exchange | str | None = '',
+        routing_key: str = '',
+        nowait: bool = False,
+        arguments: dict[str, object] | None = None,
+        channel: Channel | None = None,
+    ) -> Any:
         """Delete previously created exchange binding from the server."""
         if isinstance(source, Exchange):
             source = source.name
@@ -220,7 +258,13 @@ class Exchange(MaybeChannelBound):
             arguments=arguments,
         )
 
-    def Message(self, body, delivery_mode=None, properties=None, **kwargs):
+    def Message(
+        self,
+        body: object,
+        delivery_mode: str | int | None = None,
+        properties: dict[str, object] | None = None,
+        **kwargs: object,
+    ) -> Any:
         """Create message instance to be sent with :meth:`publish`.
 
         Arguments:
@@ -259,8 +303,14 @@ class Exchange(MaybeChannelBound):
             properties=properties,
             **kwargs)
 
-    def publish(self, message, routing_key=None, mandatory=False,
-                immediate=False, exchange=None):
+    def publish(
+        self,
+        message: object,
+        routing_key: str | None = None,
+        mandatory: bool = False,
+        immediate: bool = False,
+        exchange: str | None = None,
+    ) -> Any:
         """Publish message.
 
         Arguments:
@@ -282,7 +332,7 @@ class Exchange(MaybeChannelBound):
             immediate=immediate,
         )
 
-    def delete(self, if_unused=False, nowait=False):
+    def delete(self, if_unused: bool = False, nowait: bool = False) -> Any:
         """Delete the exchange declaration on server.
 
         Arguments:
@@ -296,10 +346,15 @@ class Exchange(MaybeChannelBound):
                                             if_unused=if_unused,
                                             nowait=nowait)
 
-    def binding(self, routing_key='', arguments=None, unbind_arguments=None):
+    def binding(
+        self,
+        routing_key: str = '',
+        arguments: dict[str, object] | None = None,
+        unbind_arguments: dict[str, object] | None = None,
+    ) -> binding:
         return binding(self, routing_key, arguments, unbind_arguments)
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         if isinstance(other, Exchange):
             return (self.name == other.name and
                     self.type == other.type and
@@ -309,19 +364,19 @@ class Exchange(MaybeChannelBound):
                     self.delivery_mode == other.delivery_mode)
         return NotImplemented
 
-    def __ne__(self, other):
+    def __ne__(self, other: object) -> bool:
         return not self.__eq__(other)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return self._repr_entity(self)
 
-    def __str__(self):
+    def __str__(self) -> str:
         return 'Exchange {}({})'.format(
             _reprstr(self.name) or repr(''), self.type,
         )
 
     @property
-    def can_cache_declaration(self):
+    def can_cache_declaration(self) -> bool:
         return not self.auto_delete
 
 
@@ -343,19 +398,29 @@ class binding(Object):
         ('unbind_arguments', None)
     )
 
-    def __init__(self, exchange=None, routing_key='',
-                 arguments=None, unbind_arguments=None):
+    def __init__(
+        self,
+        exchange: Exchange | None = None,
+        routing_key: str = '',
+        arguments: dict[str, object] | None = None,
+        unbind_arguments: dict[str, object] | None = None,
+    ) -> None:
         self.exchange = exchange
         self.routing_key = routing_key
         self.arguments = arguments
         self.unbind_arguments = unbind_arguments
 
-    def declare(self, channel, nowait=False):
+    def declare(self, channel: Channel, nowait: bool = False) -> None:
         """Declare destination exchange."""
         if self.exchange and self.exchange.name:
             self.exchange.declare(channel=channel, nowait=nowait)
 
-    def bind(self, entity, nowait=False, channel=None):
+    def bind(
+        self,
+        entity: Exchange | Queue,
+        nowait: bool = False,
+        channel: Channel | None = None,
+    ) -> None:
         """Bind entity to this binding."""
         entity.bind_to(exchange=self.exchange,
                        routing_key=self.routing_key,
@@ -363,7 +428,12 @@ class binding(Object):
                        nowait=nowait,
                        channel=channel)
 
-    def unbind(self, entity, nowait=False, channel=None):
+    def unbind(
+        self,
+        entity: Exchange | Queue,
+        nowait: bool = False,
+        channel: Channel | None = None,
+    ) -> None:
         """Unbind entity from this binding."""
         entity.unbind_from(self.exchange,
                            routing_key=self.routing_key,
@@ -371,10 +441,11 @@ class binding(Object):
                            nowait=nowait,
                            channel=channel)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f'<binding: {self}>'
 
-    def __str__(self):
+    def __str__(self) -> str:
+        assert self.exchange is not None
         return '{}->{}'.format(
             _reprstr(self.exchange.name), _reprstr(self.routing_key),
         )
@@ -544,13 +615,22 @@ class Queue(MaybeChannelBound):
     ContentDisallowed = ContentDisallowed
 
     name = ''
-    exchange = Exchange('')
+    exchange: Exchange | None = Exchange('')
+    queue_arguments: dict[str, object] | None
+    binding_arguments: dict[str, object] | None
+    consumer_arguments: dict[str, object] | None
+    expires: float | None
+    message_ttl: float | None
+    max_length: int | None
+    max_length_bytes: int | None
+    max_priority: int | None
     routing_key = ''
 
     durable = True
     exclusive = False
     auto_delete = False
     no_ack = False
+    no_declare: bool | None
 
     attrs = (
         ('name', None),
@@ -573,9 +653,23 @@ class Queue(MaybeChannelBound):
         ('max_priority', int)
     )
 
-    def __init__(self, name='', exchange=None, routing_key='',
-                 channel=None, bindings=None, on_declared=None,
-                 **kwargs):
+    def __init__(
+        self,
+        name: str = '',
+        exchange: (
+            Exchange
+            | str
+            | list[binding]
+            | tuple[binding, ...]
+            | set[binding]
+            | None
+        ) = None,
+        routing_key: str | None = '',
+        channel: Channel | Connection | None = None,
+        bindings: Iterable[binding] | None = None,
+        on_declared: Callable[[str, int, int], None] | None = None,
+        **kwargs: object,
+    ) -> None:
         super().__init__(**kwargs)
         self.name = name or self.name
         if isinstance(exchange, str):
@@ -597,20 +691,22 @@ class Queue(MaybeChannelBound):
             self.auto_delete = True
         self.maybe_bind(channel)
 
-    def bind(self, channel):
+    def bind(self, channel: Channel | Connection) -> Queue:
         on_declared = self.on_declared
         bound = super().bind(channel)
         bound.on_declared = on_declared
         return bound
 
-    def __hash__(self):
+    def __hash__(self) -> int:
         return hash(f'Q|{self.name}')
 
-    def when_bound(self):
+    def when_bound(self) -> None:
         if self.exchange:
             self.exchange = self.exchange(self.channel)
 
-    def declare(self, nowait=False, channel=None):
+    def declare(
+        self, nowait: bool = False, channel: Channel | None = None
+    ) -> str:
         """Declare queue and exchange then binds queue to exchange."""
         if not self.no_declare:
             # - declare main binding.
@@ -619,22 +715,33 @@ class Queue(MaybeChannelBound):
             self._create_bindings(nowait=nowait, channel=channel)
         return self.name
 
-    def _create_exchange(self, nowait=False, channel=None):
+    def _create_exchange(
+        self, nowait: bool = False, channel: Channel | None = None
+    ) -> None:
         if self.exchange:
             self.exchange.declare(nowait=nowait, channel=channel)
 
-    def _create_queue(self, nowait=False, channel=None):
+    def _create_queue(
+        self, nowait: bool = False, channel: Channel | None = None
+    ) -> None:
         self.queue_declare(nowait=nowait, passive=False, channel=channel)
         if self.exchange and self.exchange.name:
             self.queue_bind(nowait=nowait, channel=channel)
 
-    def _create_bindings(self, nowait=False, channel=None):
+    def _create_bindings(
+        self, nowait: bool = False, channel: Channel | None = None
+    ) -> None:
         for B in self.bindings:
             channel = channel or self.channel
             B.declare(channel)
             B.bind(self, nowait=nowait, channel=channel)
 
-    def queue_declare(self, nowait=False, passive=False, channel=None):
+    def queue_declare(
+        self,
+        nowait: bool = False,
+        passive: bool = False,
+        channel: Channel | None = None,
+    ) -> tuple[str, int, int]:
         """Declare queue on the server.
 
         Arguments:
@@ -668,14 +775,22 @@ class Queue(MaybeChannelBound):
             self.on_declared(*ret)
         return ret
 
-    def queue_bind(self, nowait=False, channel=None):
+    def queue_bind(
+        self, nowait: bool = False, channel: Channel | None = None
+    ) -> Any:
         """Create the queue binding on the server."""
         return self.bind_to(self.exchange, self.routing_key,
                             self.binding_arguments,
                             channel=channel, nowait=nowait)
 
-    def bind_to(self, exchange='', routing_key='',
-                arguments=None, nowait=False, channel=None):
+    def bind_to(
+        self,
+        exchange: Exchange | str | None = '',
+        routing_key: str = '',
+        arguments: dict[str, object] | None = None,
+        nowait: bool = False,
+        channel: Channel | None = None,
+    ) -> Any:
         if isinstance(exchange, Exchange):
             exchange = exchange.name
 
@@ -687,7 +802,9 @@ class Queue(MaybeChannelBound):
             nowait=nowait,
         )
 
-    def get(self, no_ack=None, accept=None):
+    def get(
+        self, no_ack: bool | None = None, accept: Iterable[str] | None = None
+    ) -> Message | None:
         """Poll the server for a new message.
 
         This method provides direct access to the messages in a
@@ -717,13 +834,18 @@ class Queue(MaybeChannelBound):
             message.accept = prepare_accept_content(accept)
         return message
 
-    def purge(self, nowait=False):
+    def purge(self, nowait: bool = False) -> int:
         """Remove all ready messages from the queue."""
         return self.channel.queue_purge(queue=self.name,
                                         nowait=nowait) or 0
 
-    def consume(self, consumer_tag='', callback=None,
-                no_ack=None, nowait=False, on_cancel=None):
+    def consume(
+        self,
+        consumer_tag: str = '',
+        callback: Callable[[Message], object] | None = None,
+        no_ack: bool | None = None, nowait: bool = False,
+        on_cancel: Callable[[str], None] | None = None,
+    ) -> str:
         """Start a queue consumer.
 
         Consumers last as long as the channel they were created on, or
@@ -758,11 +880,16 @@ class Queue(MaybeChannelBound):
             on_cancel=on_cancel,
         )
 
-    def cancel(self, consumer_tag):
+    def cancel(self, consumer_tag: str) -> Any:
         """Cancel a consumer by consumer tag."""
         return self.channel.basic_cancel(consumer_tag)
 
-    def delete(self, if_unused=False, if_empty=False, nowait=False):
+    def delete(
+        self,
+        if_unused: bool = False,
+        if_empty: bool = False,
+        nowait: bool = False,
+    ) -> Any:
         """Delete the queue.
 
         Arguments:
@@ -781,13 +908,25 @@ class Queue(MaybeChannelBound):
                                          if_empty=if_empty,
                                          nowait=nowait)
 
-    def queue_unbind(self, arguments=None, nowait=False, channel=None):
+    def queue_unbind(
+        self,
+        arguments: dict[str, object] | None = None,
+        nowait: bool = False,
+        channel: Channel | None = None,
+    ) -> Any:
         return self.unbind_from(self.exchange, self.routing_key,
                                 arguments, nowait, channel)
 
-    def unbind_from(self, exchange='', routing_key='',
-                    arguments=None, nowait=False, channel=None):
+    def unbind_from(
+        self,
+        exchange: Exchange | str | None = '',
+        routing_key: str = '',
+        arguments: dict[str, object] | None = None,
+        nowait: bool = False,
+        channel: Channel | None = None,
+    ) -> Any:
         """Unbind queue by deleting the binding from the server."""
+        assert isinstance(exchange, Exchange)
         return (channel or self.channel).queue_unbind(
             queue=self.name,
             exchange=exchange.name,
@@ -796,7 +935,7 @@ class Queue(MaybeChannelBound):
             nowait=nowait,
         )
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         if isinstance(other, Queue):
             return (self.name == other.name and
                     self.exchange == other.exchange and
@@ -809,10 +948,10 @@ class Queue(MaybeChannelBound):
                     self.auto_delete == other.auto_delete)
         return NotImplemented
 
-    def __ne__(self, other):
+    def __ne__(self, other: object) -> bool:
         return not self.__eq__(other)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         if self.bindings:
             return self._repr_entity('Queue {name} -> {bindings}'.format(
                 name=_reprstr(self.name),
@@ -826,7 +965,7 @@ class Queue(MaybeChannelBound):
         )
 
     @property
-    def can_cache_declaration(self):
+    def can_cache_declaration(self) -> bool:
         if self.queue_arguments:
             expiring_queue = "x-expires" in self.queue_arguments
         else:
@@ -840,7 +979,7 @@ class Queue(MaybeChannelBound):
     })
 
     @classmethod
-    def from_dict(cls, queue, **options):
+    def from_dict(cls, queue: str, **options: Any) -> Queue:
         binding_key = options.get('binding_key') or options.get('routing_key')
 
         e_durable = options.get('exchange_durable')
@@ -884,7 +1023,7 @@ class Queue(MaybeChannelBound):
                      auto_delete=q_auto_delete,
                      **kwargs)
 
-    def as_dict(self, recurse=False):
+    def as_dict(self, recurse: bool = False) -> dict[str, Any]:
         res = super().as_dict(recurse)
         if not recurse:
             return res
