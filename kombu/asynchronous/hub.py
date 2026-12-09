@@ -295,24 +295,32 @@ class Hub:
         return self.add(fds, callback, WRITE, args)
 
     def remove_reader(self, fd):
+        fd = fileno(fd)
         writable = fd in self.writers
         on_write = self.writers.get(fd)
         try:
             self._remove_from_loop(fd)
         finally:
             if writable:
-                cb, args = on_write
-                self.add(fd, cb, WRITE, args)
+                if on_write is None:
+                    self.add(fd, None, WRITE, consolidate=True)
+                else:
+                    cb, args = on_write
+                    self.add(fd, cb, WRITE, args)
 
     def remove_writer(self, fd):
+        fd = fileno(fd)
         readable = fd in self.readers
         on_read = self.readers.get(fd)
         try:
             self._remove_from_loop(fd)
         finally:
             if readable:
-                cb, args = on_read
-                self.add(fd, cb, READ | ERR, args)
+                if on_read is None:
+                    self.add(fd, None, READ | ERR, consolidate=True)
+                else:
+                    cb, args = on_read
+                    self.add(fd, cb, READ | ERR, args)
 
     def _unregister(self, fd):
         try:
