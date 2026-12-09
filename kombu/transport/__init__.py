@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, overload
+
+if TYPE_CHECKING:
+    from .base import Transport
+
 from kombu.utils.compat import _detect_environment
 from kombu.utils.imports import symbol_by_name
 
@@ -48,10 +53,12 @@ TRANSPORT_ALIASES = {
     'pgmq': 'kombu.transport.pgmq:Transport',
 }
 
-_transport_cache: dict[str | None, type | None] = {}
+_transport_cache: dict[str | type[Transport] | None, type[Transport] | None] = {}
 
 
-def resolve_transport(transport: str | None = None) -> type | None:
+def resolve_transport(
+    transport: str | type[Transport] | None = None,
+) -> type[Transport] | None:
     """Get transport by name.
 
     Arguments:
@@ -79,7 +86,17 @@ def resolve_transport(transport: str | None = None) -> type | None:
     return transport
 
 
-def get_transport_cls(transport: str | None = None) -> type | None:
+@overload
+def get_transport_cls(transport: str | type[Transport]) -> type[Transport]: ...
+
+
+@overload
+def get_transport_cls(transport: None = None) -> None: ...
+
+
+def get_transport_cls(
+    transport: str | type[Transport] | None = None,
+) -> type[Transport] | None:
     """Get transport class by name.
 
     The transport string is the full path to a transport class, e.g.::
