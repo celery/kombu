@@ -1169,11 +1169,14 @@ class Channel(virtual.Channel):
                 return c
 
             # Create client, add it to the queue map and return
-            c = self._predefined_queue_clients[queue] = self.new_sqs_client(
-                region=q.get("region", self.region),
-                access_key_id=q.get("access_key_id", self.conninfo.userid),
-                secret_access_key=q.get("secret_access_key", self.conninfo.password),
-            )
+            with self._lazy_client_lock:
+                if c := self._predefined_queue_clients.get(queue):
+                    return c
+                c = self._predefined_queue_clients[queue] = self.new_sqs_client(
+                    region=q.get("region", self.region),
+                    access_key_id=q.get("access_key_id", self.conninfo.userid),
+                    secret_access_key=q.get("secret_access_key", self.conninfo.password),
+                )
             return c
 
         # If SQS client has been initialised, return it
