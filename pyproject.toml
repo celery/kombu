@@ -1,3 +1,9 @@
+[tool.isort]
+add_imports = ["from __future__ import annotations"]
+
+[tool.pydocstyle]
+ignore = ["D102", "D107", "D104", "D203", "D105", "D213", "D401", "D413", "D417"]
+
 [tool.pytest.ini_options]
 testpaths = ["t/unit/"]
 python_classes = ["test_*"]
