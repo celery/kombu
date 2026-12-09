@@ -175,6 +175,17 @@ class test_Serialization:
             loads(object(), content_type='application/json',
                   content_encoding='utf-8')
 
+    def test_does_not_wrap_BaseException(self):
+        def encoder(obj):
+            raise KeyboardInterrupt()
+        register('interrupting', encoder, lambda s: s,
+                 'application/x-interrupting', 'utf-8')
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                dumps('x', serializer='interrupting')
+        finally:
+            unregister('interrupting')
+
     def test_json_loads(self):
         assert loads(json_data,
                      content_type='application/json',
