@@ -295,6 +295,7 @@ class Hub:
         return self.add(fds, callback, WRITE, args)
 
     def remove_reader(self, fd):
+        fd = fileno(fd)
         writable = fd in self.writers
         on_write = self.writers.get(fd)
         try:
@@ -305,6 +306,7 @@ class Hub:
                 self.add(fd, cb, WRITE, args)
 
     def remove_writer(self, fd):
+        fd = fileno(fd)
         readable = fd in self.readers
         on_read = self.readers.get(fd)
         try:

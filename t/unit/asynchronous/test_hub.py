@@ -367,6 +367,28 @@ class test_Hub:
         self.hub.remove_writer(2)
         assert 2 not in self.hub.writers
 
+    def test_remove_reader__file_object_keeps_writer(self):
+        # regression: passing a file object must not drop the writer callback
+        self.hub.poller = Mock(name='hub.poller')
+        self.hub.add(2, Mock(), READ)
+        self.hub.add(2, Mock(), WRITE)
+        fileobj = Mock(name='fileobj')
+        fileobj.fileno.return_value = 2
+        self.hub.remove_reader(fileobj)
+        assert 2 not in self.hub.readers
+        assert 2 in self.hub.writers
+
+    def test_remove_writer__file_object_keeps_reader(self):
+        # regression: passing a file object must not drop the reader callback
+        self.hub.poller = Mock(name='hub.poller')
+        self.hub.add(2, Mock(), READ)
+        self.hub.add(2, Mock(), WRITE)
+        fileobj = Mock(name='fileobj')
+        fileobj.fileno.return_value = 2
+        self.hub.remove_writer(fileobj)
+        assert 2 in self.hub.readers
+        assert 2 not in self.hub.writers
+
     def test_add__consolidate(self):
         self.hub.poller = Mock(name='hub.poller')
         self.hub.add(2, Mock(), WRITE, consolidate=True)
