@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 import re
 
-import setuptools
 from setuptools import setup
 
 # -- Parse meta
@@ -44,11 +43,7 @@ def extras(*p):
 
 
 setup(
-    packages=setuptools.find_packages(exclude=['t', 't.*']),
-    package_data={'kombu': ['py.typed']},
-    zip_safe=False,
     version=meta['version'],
-    platforms=['any'],
     install_requires=reqs('default.txt'),
     tests_require=reqs('test.txt'),
     extras_require={

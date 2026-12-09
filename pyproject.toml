@@ -53,8 +53,15 @@ Homepage = "https://kombu.readthedocs.io"
 Source = "https://github.com/celery/kombu"
 
 [tool.setuptools]
-# Preserve setup.py's default until package configuration is migrated.
+# Only include explicitly configured package data.
 include-package-data = false
+
+[tool.setuptools.packages.find]
+exclude = ["t", "t.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+kombu = ["py.typed"]
 
 [tool.flake8]
 max-line-length = 117
