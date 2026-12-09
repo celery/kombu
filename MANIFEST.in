@@ -8,7 +8,6 @@ include README.rst
 include README
 include THANKS
 include TODO
-include setup.cfg
 recursive-include extra *
 recursive-include docs *
 recursive-include kombu *.py

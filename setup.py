@@ -65,7 +65,6 @@ def readme():
 
 
 setup(
-    name='kombu',
     packages=setuptools.find_packages(exclude=['t', 't.*']),
     package_data={'kombu': ['py.typed']},
     zip_safe=False,
@@ -81,8 +80,6 @@ setup(
         'Source': 'https://github.com/celery/kombu'
     },
     platforms=['any'],
-    license='BSD-3-Clause',
-    python_requires=">=3.10",
     install_requires=reqs('default.txt'),
     tests_require=reqs('test.txt'),
     extras_require={
