@@ -5,9 +5,9 @@ librabbitmq==2.0.0; sys_platform == 'win32'
 pymongo==4.18.3; sys_platform != 'win32'
 -r extras/yaml.txt
 -r extras/msgpack.txt
+-r extras/aws.txt
 -r extras/azureservicebus.txt
 -r extras/azurestoragequeues.txt
-boto3>=1.44.16; sys_platform != 'win32'
 pycurl>=7.49.0; platform_python_implementation=="CPython"
 urllib3>=2.6.3; sys_platform != 'win32'
 -r extras/consul.txt
