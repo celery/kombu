@@ -1,3 +1,7 @@
+[tool.pytest.ini_options]
+testpaths = ["t/unit/"]
+python_classes = ["test_*"]
+
 [tool.mypy]
 warn_unused_configs = true
 strict = false
