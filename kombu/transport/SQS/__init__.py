@@ -392,8 +392,7 @@ class Channel(virtual.Channel):
     def __init__(self, *args, **kwargs):
         if boto3 is None:
             raise ImportError('boto3 is not installed')
-        # Created before super().__init__(): _update_queue_cache()
-        # below can call self.sqs(), which uses this lock.
+        # Guards lazy creation of shared clients such as the SNS fanout.
         self._lazy_client_lock = threading.Lock()
         super().__init__(*args, **kwargs)
         self._validate_predifined_queues()
