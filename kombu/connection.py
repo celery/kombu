@@ -32,7 +32,7 @@ from .utils.objects import cached_property
 from .utils.url import as_url, maybe_sanitize_url, parse_url, quote, urlparse
 
 if TYPE_CHECKING:
-    from kombu.transport.virtual import Channel
+    from kombu.transport._types import Channel
 
     if sys.version_info < (3, 10):
         from typing_extensions import TypeGuard

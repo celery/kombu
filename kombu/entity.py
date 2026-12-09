@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import numbers
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
+from typing import (TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping,
+                    overload)
 
-# Untyped transport methods may return transport-specific values, so their
-# results (including prepared messages) use Any below.
 if TYPE_CHECKING:
     from .connection import Connection
     from .message import Message
-    from .transport.virtual import Channel
+    from .transport._types import Channel
 
 from .abstract import MaybeChannelBound, Object
 from .exceptions import ContentDisallowed
@@ -194,7 +193,7 @@ class Exchange(MaybeChannelBound):
         nowait: bool = False,
         passive: bool | None = None,
         channel: Channel | None = None,
-    ) -> Any:
+    ) -> None:
         """Declare the exchange.
 
         Creates the exchange on the broker, unless passive is set
@@ -220,7 +219,7 @@ class Exchange(MaybeChannelBound):
         nowait: bool = False,
         channel: Channel | None = None,
         **kwargs: object,
-    ) -> Any:
+    ) -> object:
         """Bind the exchange to another exchange.
 
         Arguments:
@@ -246,7 +245,7 @@ class Exchange(MaybeChannelBound):
         nowait: bool = False,
         arguments: dict[str, object] | None = None,
         channel: Channel | None = None,
-    ) -> Any:
+    ) -> object:
         """Delete previously created exchange binding from the server."""
         if isinstance(source, Exchange):
             source = source.name
@@ -264,7 +263,7 @@ class Exchange(MaybeChannelBound):
         delivery_mode: str | int | None = None,
         properties: dict[str, object] | None = None,
         **kwargs: object,
-    ) -> Any:
+    ) -> object:
         """Create message instance to be sent with :meth:`publish`.
 
         Arguments:
@@ -310,7 +309,7 @@ class Exchange(MaybeChannelBound):
         mandatory: bool = False,
         immediate: bool = False,
         exchange: str | None = None,
-    ) -> Any:
+    ) -> object:
         """Publish message.
 
         Arguments:
@@ -332,7 +331,7 @@ class Exchange(MaybeChannelBound):
             immediate=immediate,
         )
 
-    def delete(self, if_unused: bool = False, nowait: bool = False) -> Any:
+    def delete(self, if_unused: bool = False, nowait: bool = False) -> object:
         """Delete the exchange declaration on server.
 
         Arguments:
@@ -741,7 +740,7 @@ class Queue(MaybeChannelBound):
         nowait: bool = False,
         passive: bool = False,
         channel: Channel | None = None,
-    ) -> tuple[str, int, int]:
+    ) -> tuple[str, int, int] | None:
         """Declare queue on the server.
 
         Arguments:
@@ -769,15 +768,16 @@ class Queue(MaybeChannelBound):
             arguments=queue_arguments,
             nowait=nowait,
         )
-        if not self.name:
-            self.name = ret[0]
-        if self.on_declared:
-            self.on_declared(*ret)
+        if ret is not None:
+            if not self.name:
+                self.name = ret[0]
+            if self.on_declared:
+                self.on_declared(*ret)
         return ret
 
     def queue_bind(
         self, nowait: bool = False, channel: Channel | None = None
-    ) -> Any:
+    ) -> object:
         """Create the queue binding on the server."""
         return self.bind_to(self.exchange, self.routing_key,
                             self.binding_arguments,
@@ -790,7 +790,7 @@ class Queue(MaybeChannelBound):
         arguments: dict[str, object] | None = None,
         nowait: bool = False,
         channel: Channel | None = None,
-    ) -> Any:
+    ) -> object:
         if isinstance(exchange, Exchange):
             exchange = exchange.name
 
@@ -834,7 +834,13 @@ class Queue(MaybeChannelBound):
             message.accept = prepare_accept_content(accept)
         return message
 
-    def purge(self, nowait: bool = False) -> int:
+    @overload
+    def purge(self, nowait: Literal[False] = False) -> int: ...
+
+    @overload
+    def purge(self, nowait: bool) -> object: ...
+
+    def purge(self, nowait: bool = False) -> object:
         """Remove all ready messages from the queue."""
         return self.channel.queue_purge(queue=self.name,
                                         nowait=nowait) or 0
@@ -845,7 +851,7 @@ class Queue(MaybeChannelBound):
         callback: Callable[[Message], object] | None = None,
         no_ack: bool | None = None, nowait: bool = False,
         on_cancel: Callable[[str], None] | None = None,
-    ) -> str:
+    ) -> str | None:
         """Start a queue consumer.
 
         Consumers last as long as the channel they were created on, or
@@ -880,7 +886,7 @@ class Queue(MaybeChannelBound):
             on_cancel=on_cancel,
         )
 
-    def cancel(self, consumer_tag: str) -> Any:
+    def cancel(self, consumer_tag: str) -> object:
         """Cancel a consumer by consumer tag."""
         return self.channel.basic_cancel(consumer_tag)
 
@@ -889,7 +895,7 @@ class Queue(MaybeChannelBound):
         if_unused: bool = False,
         if_empty: bool = False,
         nowait: bool = False,
-    ) -> Any:
+    ) -> object:
         """Delete the queue.
 
         Arguments:
@@ -913,7 +919,7 @@ class Queue(MaybeChannelBound):
         arguments: dict[str, object] | None = None,
         nowait: bool = False,
         channel: Channel | None = None,
-    ) -> Any:
+    ) -> object:
         return self.unbind_from(self.exchange, self.routing_key,
                                 arguments, nowait, channel)
 
@@ -924,7 +930,7 @@ class Queue(MaybeChannelBound):
         arguments: dict[str, object] | None = None,
         nowait: bool = False,
         channel: Channel | None = None,
-    ) -> Any:
+    ) -> object:
         """Unbind queue by deleting the binding from the server."""
         assert isinstance(exchange, Exchange)
         return (channel or self.channel).queue_unbind(
