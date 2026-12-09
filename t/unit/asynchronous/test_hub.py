@@ -389,6 +389,28 @@ class test_Hub:
         assert 2 in self.hub.readers
         assert 2 not in self.hub.writers
 
+    def test_remove_reader__consolidated_writer_is_restored(self):
+        # regression: a consolidated writer (writers[fd] is None) must be
+        # restored as consolidated, not unpacked as a (cb, args) tuple
+        self.hub.poller = Mock(name='hub.poller')
+        self.hub.add(2, Mock(), READ)
+        self.hub.add(2, None, WRITE, (), consolidate=True)
+        self.hub.remove_reader(2)
+        assert 2 not in self.hub.readers
+        assert 2 in self.hub.consolidate
+        assert self.hub.writers[2] is None
+
+    def test_remove_writer__consolidated_reader_is_restored(self):
+        # regression: a consolidated reader (readers[fd] is None) must be
+        # restored as consolidated, not unpacked as a (cb, args) tuple
+        self.hub.poller = Mock(name='hub.poller')
+        self.hub.add(2, None, READ, (), consolidate=True)
+        self.hub.add(2, Mock(), WRITE)
+        self.hub.remove_writer(2)
+        assert 2 in self.hub.consolidate
+        assert self.hub.readers[2] is None
+        assert 2 not in self.hub.writers
+
     def test_add__consolidate(self):
         self.hub.poller = Mock(name='hub.poller')
         self.hub.add(2, Mock(), WRITE, consolidate=True)
