@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from vine.utils import wraps
 
@@ -12,9 +12,7 @@ from kombu.log import get_logger
 if TYPE_CHECKING:
     from logging import Logger
     from types import TracebackType
-    from typing import Any, Callable
-
-    from kombu.transport.base import Transport
+    from typing import Any, Callable, ContextManager
 
 __all__ = ('setup_logging', 'Logwrapped')
 
@@ -36,8 +34,8 @@ class Logwrapped:
 
     def __init__(
         self,
-        instance: Transport,
-        logger: Logger | None = None,
+        instance: object,
+        logger: str | Logger | None = None,
         ident: str | None = None
     ):
         self.instance = instance
@@ -70,7 +68,7 @@ class Logwrapped:
         return __wrapped
 
     def __enter__(self) -> Logwrapped:
-        self.instance.__enter__()
+        cast('ContextManager[object]', self.instance).__enter__()
         return self
 
     def __exit__(
@@ -79,7 +77,9 @@ class Logwrapped:
         exc_val: BaseException | None,
         exc_tb: TracebackType | None
     ) -> bool | None:
-        return self.instance.__exit__(exc_type, exc_val, exc_tb)
+        return cast('ContextManager[object]', self.instance).__exit__(
+            exc_type, exc_val, exc_tb,
+        )
 
     def __repr__(self) -> str:
         return repr(self.instance)
