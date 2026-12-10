@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -102,6 +102,71 @@ class test_Topic(ExchangeCase):
             (('a', message), {}),
             (('b', message), {}),
         ]
+
+    def test_deliver_deadletter(self):
+        self.e.channel = Mock()
+        self.e.channel.deadletter_queue = 'dlq'
+        self.e.channel._lookup.return_value = ['dlq']
+        message = Mock()
+        self.e.deliver(message, 'exchange', 'rkey')
+
+        self.e.channel._put.assert_called_once_with('dlq', message)
+
+    def test_deliver_unroutable_to_deadletter(self):
+        channel = Connection(
+            'memory://', transport_options={'deadletter_queue': 'dlq'},
+        ).channel()
+        channel.exchange_declare('eFoo', type='topic')
+        channel.queue_declare('qFoo')
+        channel.queue_bind('qFoo', 'eFoo', 'stock.#')
+        channel.basic_publish(
+            channel.prepare_message('msg'), 'eFoo', 'candy.snap')
+
+        assert channel._size('dlq') == 1
+        assert channel._size('qFoo') == 0
+
+    # The memory transport's state is shared between tests, so the tests
+    # below use exchange and queue names that no other test uses.
+    def _topic_channel(self, deadletter_queue=None):
+        options = {}
+        if deadletter_queue:
+            options['deadletter_queue'] = deadletter_queue
+        return Connection('memory://', transport_options=options).channel()
+
+    def test_deliver_routable_skips_deadletter(self):
+        channel = self._topic_channel('dlq_routable')
+        channel.exchange_declare('e_routable', type='topic')
+        channel.queue_declare('q_routable')
+        channel.queue_bind('q_routable', 'e_routable', 'stock.#')
+        channel.basic_publish(
+            channel.prepare_message('msg'), 'e_routable', 'stock.us')
+
+        assert channel._size('q_routable') == 1
+        assert not channel._has_queue('dlq_routable')
+
+    def test_deliver_to_bound_queue_named_like_deadletter(self):
+        # a queue bound under the deadletter queue's name is a normal
+        # match: it gets exactly one copy, not one more from the fallback.
+        channel = self._topic_channel('dlq_bound')
+        channel.exchange_declare('e_dlq_bound', type='topic')
+        channel.queue_declare('dlq_bound')
+        channel.queue_bind('dlq_bound', 'e_dlq_bound', 'stock.#')
+        channel.basic_publish(
+            channel.prepare_message('msg'), 'e_dlq_bound', 'stock.us')
+
+        assert channel._size('dlq_bound') == 1
+
+    def test_deliver_unroutable_without_deadletter_is_dropped(self):
+        channel = self._topic_channel()
+        channel.exchange_declare('e_no_dlq', type='topic')
+        channel.queue_declare('q_no_dlq')
+        channel.queue_bind('q_no_dlq', 'e_no_dlq', 'stock.#')
+        with patch.object(channel, '_put') as put:
+            channel.basic_publish(
+                channel.prepare_message('msg'), 'e_no_dlq', 'candy.snap')
+
+        put.assert_not_called()
+        assert channel._size('q_no_dlq') == 0
 
 
 class test_TopicMultibind(ExchangeCase):
