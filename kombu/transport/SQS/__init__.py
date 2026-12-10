@@ -411,8 +411,10 @@ class Channel(virtual.Channel):
     def __init__(self, *args, **kwargs):
         if boto3 is None:
             raise ImportError('boto3 is not installed')
-        # Created before super().__init__(): _update_queue_cache()
-        # below can call self.sqs(), which uses this lock.
+        # Guards lazy creation of the shared/predefined-queue SQS
+        # clients and the SNS fanout. Created before
+        # super().__init__(): _update_queue_cache() below can call
+        # self.sqs(), which uses this lock.
         self._lazy_client_lock = threading.Lock()
         super().__init__(*args, **kwargs)
         self._validate_predifined_queues()
@@ -1230,7 +1232,9 @@ class Channel(virtual.Channel):
         """
         # If an SNS class has not been initialised, then initialise it
         if not self._fanout:
-            self._fanout = SnsFanout(self)
+            with self._lazy_client_lock:
+                if not self._fanout:
+                    self._fanout = SnsFanout(self)
         return self._fanout
 
     def remove_stale_sns_subscriptions(self, exchange_name: str) -> None:
