@@ -124,6 +124,26 @@ class test_MemoryTransport:
         self.q2(channel).purge()
         assert self.q2(channel).get() is None
 
+    def test_requeued_message_is_redelivered(self):
+        channel = self.c.channel()
+        producer = Producer(channel, self.e)
+        queue = self.q(channel)
+        queue.declare()
+        producer.publish({'foo': 1}, routing_key='test_transport_memory')
+
+        first = queue.get(no_ack=False)
+        assert not first.delivery_info.get('redelivered')
+        first.requeue()
+
+        again = queue.get(no_ack=False)
+        assert again.payload == {'foo': 1}
+        assert again.delivery_info['redelivered'] is True
+        again.ack()
+
+        producer.publish({'foo': 2}, routing_key='test_transport_memory')
+        fresh = queue.get(no_ack=True)
+        assert not fresh.delivery_info.get('redelivered')
+
     def test_purge_holds_queue_mutex(self):
         channel = self.c.channel()
         queue = channel._queue_for(self.q.name)

@@ -748,6 +748,12 @@ class Channel(AbstractChannel, base.StdChannel):
         delivery_info = message.delivery_info
         message = message.serializable()
         message['redelivered'] = True
+        # Consumers read the flag from ``delivery_info``, which comes from
+        # the message properties.  Copy them, so the message being restored
+        # is left as it is.
+        properties = message['properties'] = dict(message['properties'])
+        properties['delivery_info'] = dict(
+            properties.get('delivery_info') or {}, redelivered=True)
         for queue in self._lookup(
             delivery_info['exchange'],
                 delivery_info['routing_key']):

@@ -411,10 +411,13 @@ class test_Channel:
             c.drain_events()
         c.basic_cancel(consumer_tag)
 
+        assert not r2.delivery_info.get('redelivered')
         c._restore(r2)
         r3 = c.message_to_python(c.basic_get(n))
         assert r3
         assert r3.body == b'nthex quick brown fox...'
+        assert r3.delivery_info['redelivered'] is True
+        assert not r2.delivery_info.get('redelivered')
         assert c.basic_get(n) is None
 
     def test_basic_ack(self):
