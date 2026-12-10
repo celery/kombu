@@ -123,6 +123,42 @@ def redis_client(connection):
     )
 
 
+@pytest.mark.env('redis')
+@pytest.mark.parametrize('expires', [None, 60])
+@pytest.mark.parametrize('type,keys', [
+    ('direct', ('a', 'b')),
+    ('topic', ('a.*', '*.b')),
+])
+def test_queue_unbind_stops_routing(connection, type, keys, expires):
+    name = f'unbind-{uuid4().hex}'
+    exchange = kombu.Exchange(name, type=type)
+    kept, removed = keys
+    queue = kombu.Queue(name, exchange=exchange, routing_key=removed,
+                        expires=expires)
+
+    with connection as conn:
+        channel = conn.default_channel
+        bound = queue(channel)
+        try:
+            bound.declare()
+            bound.bind_to(exchange, routing_key=kept)
+            # Unbind on a connection that never declared the exchange.
+            with conn.clone() as other:
+                queue(other.default_channel).unbind_from(
+                    exchange, routing_key=removed)
+            producer = kombu.Producer(channel, exchange=exchange)
+            for routing_key in ('a.c', 'c.b', 'a', 'b'):
+                producer.publish(routing_key, routing_key=routing_key)
+
+            received = []
+            while (message := bound.get(no_ack=True)) is not None:
+                received.append(message.payload)
+            expected = ['a.c'] if type == 'topic' else ['a']
+            assert received == expected
+        finally:
+            bound.delete()
+
+
 @pytest.fixture()
 def invalid_connection():
     return kombu.Connection('redis://localhost:12345')

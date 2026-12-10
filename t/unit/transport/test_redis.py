@@ -2193,6 +2193,58 @@ class test_Channel:
             call(x.keyprefix_binding_permanent % ('exchange',), member),
         ])
 
+    def _unbound_members(self, pipeline, exchange):
+        removed = {}
+        for args, _ in pipeline.srem.call_args_list:
+            removed.setdefault(args[0], set()).update(args[1:])
+        return [removed.get(key % (exchange,), set()) for key in (
+            self.channel.keyprefix_queue,
+            self.channel.keyprefix_binding_permanent,
+        )]
+
+    def test_queue_unbind_removes_the_binding_from_redis(self):
+        channel = self.channel
+        channel.exchange_declare('ex', type='topic')
+        channel.queue_declare('q')
+        channel.queue_bind('q', 'ex', 'a.*')
+        _, pipeline = self._recording_batch_client(channel)
+
+        channel.queue_unbind('q', 'ex', 'a.*')
+
+        _, pattern, _ = channel.typeof('ex').prepare_bind(
+            'q', 'ex', 'a.*', None)
+        member = channel.sep.join(['a.*', pattern, 'q'])
+        for members in self._unbound_members(pipeline, 'ex'):
+            assert member in members
+        pipeline.execute.assert_called_once_with()
+        assert not channel.state.has_binding('q', 'ex', 'a.*')
+
+    def test_queue_unbind_from_undeclared_topic_exchange(self):
+        # Another channel bound the queue; this one never declared 'ex'.
+        channel = self.channel
+        _, pipeline = self._recording_batch_client(channel)
+
+        channel.queue_unbind('q', 'ex', 'a.*')
+
+        pattern = channel.exchange_types['topic'].key_to_pattern('a.*')
+        member = channel.sep.join(['a.*', pattern, 'q'])
+        for members in self._unbound_members(pipeline, 'ex'):
+            assert member in members
+
+    def test_queue_unbind_accepts_none_routing_key(self):
+        channel = self.channel
+        channel.exchange_declare('d', type='direct')
+        channel.queue_declare('q')
+        channel.queue_bind('q', 'd', None)
+        _, pipeline = self._recording_batch_client(channel)
+
+        channel.queue_unbind('q', 'd', None)
+
+        member = channel.sep.join(['', '', 'q'])
+        for members in self._unbound_members(pipeline, 'd'):
+            assert member in members
+        assert not channel.state.has_binding('q', 'd', None)
+
     def test_has_queue(self):
         self.channel._create_client = Mock()
         self.channel._create_client.return_value = self.channel.client

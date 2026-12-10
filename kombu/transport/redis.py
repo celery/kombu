@@ -2202,6 +2202,31 @@ class Channel(virtual.Channel):
                               member)
                     pipe.execute()
 
+    def queue_unbind(self, queue, exchange=None, routing_key='',
+                     arguments=None, **kwargs):
+        """Remove the binding from the Redis routing table.
+
+        The base class removes it from the list ``get_table`` returns,
+        which for this transport is only a copy of the Redis set.
+        """
+        # The exchange may not be declared on this channel, so its type
+        # (and with it the pattern stored in the member) can be unknown.
+        members = {
+            self.sep.join([routing_key or '', pattern or '', queue or ''])
+            for _, pattern, _ in (
+                exchange_type.prepare_bind(
+                    queue, exchange, routing_key or '', arguments)
+                for exchange_type in self.exchange_types.values()
+            )
+        }
+        with self.conn_or_acquire() as client:
+            with client.pipeline() as pipe:
+                pipe.srem(self.keyprefix_queue % (exchange,), *members)
+                pipe.srem(self.keyprefix_binding_permanent % (exchange,),
+                          *members)
+                pipe.execute()
+        self.state.binding_delete(queue, exchange, routing_key)
+
     @cached_property
     def _refresh_binding(self):
         return self._create_client().register_script(REFRESH_BINDING)
