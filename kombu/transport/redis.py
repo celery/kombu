@@ -962,8 +962,45 @@ class MultiChannelPoller:
                 client.connection = client.connection_pool.get_connection()
             else:
                 client.connection = client.connection_pool.get_connection('_')
+            if cmd == 'LISTEN':
+                self._notify_pubsub_connection_instantiated(client)
         return (client.connection._sock is not None and
                 (channel, client, cmd) in self._chan_to_sock)
+
+    @staticmethod
+    def _notify_pubsub_connection_instantiated(client):
+        """Dispatch redis-py's pub/sub instantiation event, if applicable.
+
+        The poller pre-acquires the LISTEN connection here so it can
+        register the socket with the event loop before SUBSCRIBE.  Redis-py
+        only dispatches
+        :class:`~redis.event.AfterPubSubConnectionInstantiationEvent` from
+        ``PubSub.execute_command`` while its connection is still ``None``;
+        a connection pre-acquired here therefore never gets the event, so
+        the streaming-credential re-authentication listener
+        (:class:`~redis.event.RegisterReAuthForPubSub`) never attaches and
+        a RESP3 pub/sub connection is never re-authenticated when the
+        credential provider rotates its token.
+
+        Re-dispatch the event for the pre-acquired connection.  The
+        listener is a no-op unless a RESP3 ``StreamingCredentialProvider``
+        is in use, so non-streaming providers are unaffected.  Only called
+        for the LISTEN (pub/sub) client: a plain client also carries an
+        ``_event_dispatcher`` but has no pub/sub ``_lock`` to pass.
+        """
+        dispatcher = getattr(client, '_event_dispatcher', None)
+        connection = getattr(client, 'connection', None)
+        if dispatcher is None or connection is None:
+            return
+        try:
+            from redis.event import (AfterPubSubConnectionInstantiationEvent,
+                                     ClientType)
+        except ImportError:  # redis-py without the event API: nothing to do
+            return
+        dispatcher.dispatch(AfterPubSubConnectionInstantiationEvent(
+            connection, client.connection_pool, ClientType.SYNC,
+            client._lock,
+        ))
 
     def _register_BRPOP(self, channel):
         """Enable BRPOP mode for channel."""
