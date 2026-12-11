@@ -347,6 +347,8 @@ def retry_over_time(fun, catch, args=None, kwargs=None, errback=None,
         interval_max (float): Maximum number of seconds to sleep
             between retries.
         timeout (int): Maximum seconds waiting before we give up.
+            A sleep between retries never goes past this deadline:
+            the last retry happens when it is reached.
     """
     kwargs = {} if not kwargs else kwargs
     args = [] if not args else args
@@ -366,7 +368,7 @@ def retry_over_time(fun, catch, args=None, kwargs=None, errback=None,
         except catch as exc:
             if max_retries is not None and retries >= max_retries:
                 raise
-            if end and time() > end:
+            if end and time() >= end:
                 raise
             if callback:
                 callback()
@@ -376,6 +378,9 @@ def retry_over_time(fun, catch, args=None, kwargs=None, errback=None,
             # errback, and custom errback return values are clamped again
             # before sleeping to honor the configured ceiling.
             tts = min(tts, float(interval_max))
+            if end:
+                # Don't sleep past the deadline: retry when it is reached.
+                tts = max(min(tts, end - time()), 0.0)
             if tts:
                 for _ in range(int(tts)):
                     if callback:
