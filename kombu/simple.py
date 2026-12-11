@@ -106,6 +106,9 @@ class SimpleBase:
         self.producer.revive(self.channel)
         self.consumer.revive(self.channel)
         self.queue = self.consumer.queues[0]
+        if not self.no_ack:
+            # Unacked messages from the old channel get redelivered.
+            self.buffer.clear()
 
     def _receive(self, message_data, message):
         self.buffer.append(message)
