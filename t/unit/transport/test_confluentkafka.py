@@ -5,10 +5,34 @@ from unittest.mock import Mock
 import pytest
 
 pytest.importorskip('confluent_kafka')
-from confluent_kafka import TopicPartition  # noqa: E402
+from confluent_kafka import OFFSET_INVALID, TopicPartition  # noqa: E402
 
 from kombu.transport.confluentkafka import Channel, QoS  # noqa: E402
 from kombu.utils.json import dumps  # noqa: E402
+
+
+class test_Channel:
+
+    @pytest.mark.parametrize('low, high, committed, expected', [
+        (0, 0, OFFSET_INVALID, 0),
+        (0, 3, OFFSET_INVALID, 3),
+        (10, 14, OFFSET_INVALID, 4),
+        (10, 14, 8, 4),
+        (10, 14, 11, 3),
+        (10, 14, 14, 0),
+        (10, 14, 15, 4),
+    ])
+    def test_size_uses_retained_offsets(self, low, high, committed, expected):
+        channel = Channel.__new__(Channel)
+        consumer = Mock()
+        channel._kafka_consumers = {'orders': consumer}
+        consumer.assignment.return_value = [TopicPartition('orders', 0)]
+        consumer.get_watermark_offsets.return_value = (low, high)
+        consumer.committed.return_value = [
+            TopicPartition('orders', 0, committed),
+        ]
+
+        assert channel._size('orders') == expected
 
 
 class test_QoS:
