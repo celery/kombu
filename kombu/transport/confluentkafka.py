@@ -275,8 +275,11 @@ class Channel(virtual.Channel):
     def _delete(self, queue, *args, **kwargs):
         """Delete a queue/topic."""
         queue = self.sanitize_queue_name(queue)
-        self._kafka_consumers[queue].close()
-        self._kafka_consumers.pop(queue)
+        # No consumer exists until the first read, so the cache may not hold
+        # this queue yet.
+        consumer = self._kafka_consumers.pop(queue, None)
+        if consumer is not None:
+            consumer.close()
         self.client.delete_topics([queue])
 
     def _size(self, queue):
