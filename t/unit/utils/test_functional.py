@@ -420,6 +420,47 @@ class test_retry_over_time:
 
         assert max(durations) <= 6
 
+    @pytest.fixture
+    def fake_clock(self, monkeypatch):
+        now = [1000.0]
+
+        def fake_sleep(seconds):
+            assert seconds >= 0
+            now[0] += seconds
+
+        monkeypatch.setattr(utils, 'time', lambda: now[0])
+        monkeypatch.setattr(utils, 'sleep', fake_sleep)
+        return now
+
+    def _attempt_times(self, fake_clock, **kwargs):
+        start, attempts = fake_clock[0], []
+
+        def fun():
+            attempts.append(round(fake_clock[0] - start, 6))
+            raise KeyError()
+
+        with pytest.raises(KeyError):
+            retry_over_time(fun, (KeyError,), **kwargs)
+        return attempts
+
+    def test_timeout_is_not_overshot_by_a_long_interval(self, fake_clock):
+        attempts = self._attempt_times(
+            fake_clock, timeout=1, interval_start=10, interval_max=10)
+        # Was [0, 10]: the 10s sleep ran past the 1s deadline.
+        assert attempts == [0, 1]
+
+    def test_last_sleep_is_cut_to_the_deadline(self, fake_clock):
+        attempts = self._attempt_times(
+            fake_clock, timeout=7, interval_start=2, interval_step=2)
+        # Sleeps of 2s and 4s, then 1s (not 6s) to reach the deadline.
+        assert attempts == [0, 2, 6, 7]
+
+    def test_errback_return_value_is_cut_to_the_deadline(self, fake_clock):
+        attempts = self._attempt_times(
+            fake_clock, timeout=3, interval_max=30,
+            errback=lambda exc, intervals, retries: 20)
+        assert attempts == [0, 3]
+
 
 @pytest.mark.parametrize('obj,expected', [
     (None, None),
