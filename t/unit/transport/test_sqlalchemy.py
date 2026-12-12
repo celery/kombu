@@ -242,6 +242,50 @@ class test_SqlAlchemy:
         finally:
             conn.release()
 
+    def test_get_releases_lock_after_failed_commit(self, tmp_path):
+        from sqlalchemy.exc import OperationalError as SAOperationalError
+
+        conn, db_path = self._locked_db_connection(tmp_path)
+        try:
+            channel = conn.channel()
+            channel._put('locked', 'DATA_KEPT')
+            # A read transaction on another connection blocks the COMMIT
+            # of the BEGIN IMMEDIATE transaction that _get opens.
+            reader = sqlite3.connect(str(db_path), isolation_level=None)
+            try:
+                reader.execute('BEGIN')
+                reader.execute('SELECT count(*) FROM kombu_message').fetchall()
+                with pytest.raises(SAOperationalError, match='locked'):
+                    channel._get('locked')
+            finally:
+                reader.close()
+            # The channel no longer holds the lock, so other writers work.
+            writer = sqlite3.connect(
+                str(db_path), isolation_level=None, timeout=0.05,
+            )
+            try:
+                writer.execute('BEGIN IMMEDIATE')
+                writer.execute('COMMIT')
+            finally:
+                writer.close()
+            # The message was not consumed, and the channel still works.
+            assert channel._get('locked') == 'DATA_KEPT'
+        finally:
+            conn.release()
+
+    def test_close_returns_connection_to_pool(self, tmp_path):
+        conn, _ = self._locked_db_connection(tmp_path)
+        try:
+            channel = conn.channel()
+            # A read leaves the session's transaction open.
+            assert channel._size('open') == 0
+            engine, _ = channel._open()
+            assert engine.pool.checkedout() == 1
+            channel.close()
+            assert engine.pool.checkedout() == 0
+        finally:
+            conn.release()
+
     def test_clone(self):
         hostname = 'sqlite:///celerydb.sqlite'
         x = Connection('+'.join(['sqla', hostname]))
