@@ -441,7 +441,7 @@ class QoS:
         """
         with self._mutex:
             if self.value:
-                self.value -= n
+                self.value -= max(n, 0)
                 if self.value < 1:
                     self.value = 1
         return self.value
