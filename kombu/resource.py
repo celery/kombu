@@ -194,14 +194,17 @@ class Resource:
 
     def _shrink_down(self, collect=True):
         resource = self._resource
-        # we should remove the least recently used item, but there is no public API in LifoQueue to
-        # do so.
         with getattr(resource, 'mutex', nullcontext()):
-            # keep in mind the dirty resources are not shrinking
-            while len(resource.queue) and (len(resource.queue) + len(self._dirty)) > self.limit:
-                R = resource.queue.pop()
-                if collect:
-                    self.collect_resource(R)
+            # The next acquire pops from the end. Keep those recent releases
+            # and trim the oldest idle entries, after counting active leases.
+            idle_limit = max(self.limit - len(self._dirty), 0)
+            excess = max(len(resource.queue) - idle_limit, 0)
+            discarded = resource.queue[:excess]
+            del resource.queue[:excess]
+
+        if collect:
+            for item in discarded:
+                self.collect_resource(item)
 
     @property
     def limit(self):

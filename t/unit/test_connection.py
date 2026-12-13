@@ -1394,6 +1394,22 @@ class test_ConnectionPool(ResourceCase):
     def create_resource(self, limit):
         return Connection(port=5672, transport=Transport).Pool(limit)
 
+    def test_resize_keeps_most_recently_released_connection(self):
+        pool = Connection('memory://').Pool(limit=3)
+        try:
+            with pool.acquire() as newest, pool.acquire() as oldest:
+                newest.connect()
+                oldest.connect()
+
+            pool.resize(1)
+
+            assert not oldest.connected
+            with pool.acquire() as connection:
+                assert connection is newest
+                assert connection.connected
+        finally:
+            pool.force_close_all()
+
     def test_collect_resource__does_not_collect_lazy_resource(self):
         P = self.create_resource(10)
         res = lazy(object())
