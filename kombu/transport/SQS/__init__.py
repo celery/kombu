@@ -140,6 +140,13 @@ exist in AWS) you can tell this transport about them as follows:
 Note that FIFO and standard queues must be named accordingly (the name of
 a FIFO queue must end with the .fifo suffix).
 
+A message published to a FIFO queue without a ``MessageDeduplicationId``
+gets a generated one, which is stored in its properties so that a retried
+publish reuses it. A consumer therefore sees the id in
+``message.properties``: republishing a received message with its
+properties to the same FIFO queue within SQS's 5-minute deduplication
+interval sends the same id, and SQS drops the new copy.
+
 backoff_policy & backoff_tasks are optional arguments. These arguments
 automatically change the message visibility timeout, in order to have
 different times between specific task retries. This would apply after
@@ -675,24 +682,17 @@ class Channel(virtual.Channel):
             properties = message['properties']
             if 'message_attributes' in properties:
                 kwargs['MessageAttributes'] = properties['message_attributes']
-                message = {**message, 'properties': {
-                    key: value for key, value in properties.items()
-                    if key != 'message_attributes'
-                }}
             # Support SQS fair queue system.
-            if 'MessageGroupId' in message['properties']:
-                kwargs['MessageGroupId'] = \
-                    message['properties']['MessageGroupId']
-            delay_seconds = self._resolve_delay_seconds(
-                message['properties'])
+            if 'MessageGroupId' in properties:
+                kwargs['MessageGroupId'] = properties['MessageGroupId']
+            delay_seconds = self._resolve_delay_seconds(properties)
 
             # Support FIFO queues.
             if queue.endswith('.fifo'):
                 if 'MessageGroupId' not in kwargs:
                     kwargs['MessageGroupId'] = 'default'
-                kwargs['MessageDeduplicationId'] = \
-                    message['properties'].setdefault(
-                        'MessageDeduplicationId', str(uuid.uuid4()))
+                kwargs['MessageDeduplicationId'] = properties.setdefault(
+                    'MessageDeduplicationId', str(uuid.uuid4()))
                 if delay_seconds is not None:
                     # SQS rejects DelaySeconds on a FIFO queue outright, so it
                     # is dropped here -- loudly, rather than silently.
@@ -703,6 +703,12 @@ class Channel(virtual.Channel):
                     )
             elif delay_seconds is not None:
                 kwargs['DelaySeconds'] = delay_seconds
+
+            if 'MessageAttributes' in kwargs:
+                message = {**message, 'properties': {
+                    key: value for key, value in properties.items()
+                    if key != 'message_attributes'
+                }}
 
         if self.sqs_base64_encoding:
             body = AsyncMessage().encode(dumps(message))

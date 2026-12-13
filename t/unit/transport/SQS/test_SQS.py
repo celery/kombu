@@ -2322,6 +2322,34 @@ class test_Channel:
         )
         assert first == second
 
+    def test_fifo_retried_publish_with_message_attributes_keeps_one_id(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        sqs_client = Mock()
+        sqs_client.send_message.side_effect = [
+            ReadTimeoutError(endpoint_url='https://sqs.us-east-1'),
+            {'MessageId': '1'},
+        ]
+        attributes = {'tenant': {'DataType': 'String', 'StringValue': '42'}}
+
+        with patch.object(SQS.Channel, 'sqs', return_value=sqs_client):
+            messaging.Producer(connection).publish(
+                'body', routing_key='queue-3.fifo', retry=True,
+                retry_policy={'max_retries': 1, 'interval_start': 0,
+                              'interval_step': 0, 'interval_max': 0},
+                message_attributes=attributes,
+            )
+
+        sent = [c.kwargs for c in sqs_client.send_message.call_args_list]
+        first_id, second_id = (s['MessageDeduplicationId'] for s in sent)
+        assert first_id == second_id
+        assert [s['MessageAttributes'] for s in sent] == [attributes] * 2
+        for s in sent:
+            body = json.loads(base64.b64decode(s['MessageBody']))
+            assert body['properties']['MessageDeduplicationId'] == first_id
+            assert 'message_attributes' not in body['properties']
+
     def test_fifo_each_publish_gets_its_own_deduplication_id(self):
         connection = Connection(transport=SQS.Transport, transport_options={
             'predefined_queues': example_predefined_queues,
