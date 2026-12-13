@@ -60,16 +60,33 @@ class _epoll:
 
     def __init__(self):
         self._epoll = epoll()
+        self._active = {}
 
     def register(self, fd, events):
+        fd = fileno(fd)
         try:
             self._epoll.register(fd, events)
         except Exception as exc:
             if getattr(exc, 'errno', None) != errno.EEXIST:
                 raise
+            combined = self._active.get(fd, 0) | events
+            if self._active.get(fd) != combined:
+                self._epoll.modify(fd, combined)
+            self._active[fd] = combined
+        else:
+            self._active[fd] = events
         return fd
 
     def unregister(self, fd):
+        try:
+            fd = fileno(fd)
+        except (ValueError, KeyError, TypeError):
+            return
+        except OSError as exc:
+            if getattr(exc, 'errno', None) in SELECT_BAD_FD:
+                return
+            raise
+        self._active.pop(fd, None)
         try:
             self._epoll.unregister(fd)
         except (ValueError, KeyError, TypeError):
@@ -86,6 +103,7 @@ class _epoll:
                 raise
 
     def close(self):
+        self._active.clear()
         self._epoll.close()
 
 
@@ -101,7 +119,7 @@ class _kqueue:
 
     def register(self, fd, events):
         self._control(fd, events, KQ_EV_ADD)
-        self._active[fd] = events
+        self._active[fd] = self._active.get(fd, 0) | events
         return fd
 
     def unregister(self, fd):

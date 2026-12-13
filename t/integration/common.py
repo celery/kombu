@@ -5,6 +5,7 @@ import sys
 import threading
 from contextlib import closing
 from time import monotonic, sleep
+from unittest.mock import patch
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -63,6 +64,36 @@ class BasicFunctionality:
         chan = connection.default_channel
         assert chan
         assert connection.connection
+
+    def test_default_channel_created_once_under_concurrency(self, connection):
+        # Tests GH issue: #2869 / PR #2873
+        # Concurrent first access to default_channel must create exactly
+        # one channel against a real broker; the second caller reuses it
+        # instead of creating (and orphaning) a second one.
+        created = []
+        orig_channel = kombu.Connection.channel
+
+        def counting_channel(self):
+            # Widen the race window so both threads are inside
+            # channel() before either one assigns _default_channel.
+            sleep(0.2)
+            chan = orig_channel(self)
+            created.append(chan)
+            return chan
+
+        try:
+            with patch.object(kombu.Connection, 'channel', counting_channel):
+                threads = [
+                    threading.Thread(target=lambda: connection.default_channel)
+                    for _ in range(2)
+                ]
+                [t.start() for t in threads]
+                [t.join() for t in threads]
+
+            assert len(created) == 1
+            assert connection.default_channel is created[0]
+        finally:
+            connection.close()
 
     def test_autoretry_default_channel(self, connection):
         calls = []
