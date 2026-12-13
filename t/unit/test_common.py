@@ -533,6 +533,14 @@ class test_QoS:
         assert qos.decrement_eventually(7) == 7
         assert qos.decrement_eventually() == 6
 
+    def test_negative_decrement_does_not_raise_prefetch(self):
+        callback = Mock()
+        qos = QoS(callback, initial_value=8, max_prefetch=10)
+
+        assert qos.decrement_eventually(-5) == 8
+        qos.update()
+        callback.assert_called_once_with(prefetch_count=8)
+
     def test_qos_disabled_increment_decrement(self):
         qos = self._QoS(0)
         assert qos.increment_eventually() == 0
