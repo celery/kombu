@@ -912,6 +912,30 @@ class test_Connection:
         conn = Connection('example.com;example.com;')
         assert conn.as_uri() == 'amqp://guest:**@example.com:5672//'
 
+    def test_as_uri_multiple_urls(self):
+        # as_uri should include all urls, not just the first one (#2248).
+        conn = Connection(
+            'amqp://user:pass@foo:5672//;amqp://user:pass@bar:5672//')
+        assert conn.as_uri() == (
+            'amqp://user:**@foo:5672//;amqp://user:**@bar:5672//')
+        assert conn.as_uri(include_password=True) == (
+            'amqp://user:pass@foo:5672//;amqp://user:pass@bar:5672//')
+
+        conn = Connection(
+            'redis://:pass@host1:6379/0;redis://:pass@host2:6379/0')
+        assert conn.as_uri() == (
+            'redis://:**@host1:6379/0;redis://:**@host2:6379/0')
+
+    def test_as_uri_multiple_sentinels_roundtrip(self):
+        pytest.importorskip('redis')
+        conn = Connection(
+            'sentinel://0.0.0.0:26347/3;sentinel://0.0.0.0:26348/3')
+        uri = conn.as_uri(include_password=True)
+        assert uri == (
+            'sentinel://0.0.0.0:26347/3;sentinel://0.0.0.0:26348/3')
+        # Rebuilding a connection from as_uri keeps all sentinel urls.
+        assert Connection(uri).alt == conn.alt
+
     def test_connection_respect_its_timeout(self):
         invalid_port = 1222
         with Connection(
