@@ -14,9 +14,11 @@ from google.api_core.exceptions import (AlreadyExists, DeadlineExceeded,
 from google.api_core.retry import Retry
 from google.pubsub_v1.types.pubsub import Subscription
 
+from kombu.entity import TRANSIENT_DELIVERY_MODE
 from kombu.transport.gcpubsub import (_ACK_MODIFY_BATCH_SIZE_DEFAULT,
                                       AtomicCounter, Channel, QueueDescriptor,
                                       Transport, UnackedIds)
+from kombu.transport.virtual.base import QoS
 
 
 class test_UnackedIds:
@@ -1115,6 +1117,149 @@ class test_Channel:
         channel._do_ack.reset_mock()
         channel.basic_ack(msg2.delivery_tag)
         channel._do_ack.assert_called_once_with(["ack_A2"], subscription_path)
+
+    def _consume(self, channel, ack_ids, delivery_mode=2):
+        """Pull messages like a consumer does, tracked by a real QoS."""
+        queue = "test_queue"
+        qdesc = QueueDescriptor(
+            name=queue,
+            topic_path="projects/p/topics/t",
+            subscription_id=queue,
+            subscription_path="projects/p/subscriptions/q",
+        )
+        channel._queue_cache[channel.entity_name(queue)] = qdesc
+        channel.qos = QoS(channel, prefetch_count=10)
+        # a message restored by publishing a copy goes back to this queue
+        channel._lookup = MagicMock(return_value=[queue])
+        data = (
+            b'{"properties": {"delivery_info": {"exchange": "ex", '
+            b'"routing_key": "rk"}, "delivery_mode": %d}}' % delivery_mode
+        )
+        channel.subscriber.pull.return_value = MagicMock(
+            received_messages=[
+                MagicMock(
+                    ack_id=ack_id,
+                    message=MagicMock(data=data, message_id=f"m-{ack_id}"),
+                )
+                for ack_id in ack_ids
+            ]
+        )
+        _, payloads = channel._get_bulk(queue, timeout=10)
+        messages = [channel.Message(p, channel=channel) for p in payloads]
+        for message in messages:
+            channel.qos.append(message, message.delivery_tag)
+        return qdesc, messages
+
+    def test_basic_reject_acks_message(self, channel):
+        qdesc, [message] = self._consume(channel, ["ack_A"])
+        assert list(qdesc.unacked_ids) == ["ack_A"]
+
+        channel.basic_reject(message.delivery_tag, requeue=False)
+
+        channel.subscriber.acknowledge.assert_called_once_with(
+            request={
+                "subscription": qdesc.subscription_path,
+                "ack_ids": ["ack_A"],
+            },
+            retry=ANY,
+        )
+        channel.subscriber.modify_ack_deadline.assert_not_called()
+        channel.publisher.publish.assert_not_called()
+        assert len(qdesc.unacked_ids) == 0
+        assert message.delivery_tag in channel.qos._dirty
+
+    def test_basic_reject_after_recover(self, channel):
+        _, [message] = self._consume(channel, ["ack_A"])
+        channel.basic_recover(requeue=True)
+
+        channel.basic_reject(message.delivery_tag, requeue=False)
+
+        channel.subscriber.acknowledge.assert_not_called()
+        assert message.delivery_tag in channel.qos._dirty
+
+    def test_basic_reject_requeue_nacks_message(self, channel):
+        qdesc, [message] = self._consume(channel, ["ack_B"])
+
+        channel.basic_reject(message.delivery_tag, requeue=True)
+
+        channel.subscriber.modify_ack_deadline.assert_called_once_with(
+            request={
+                "subscription": qdesc.subscription_path,
+                "ack_ids": ["ack_B"],
+                "ack_deadline_seconds": 0,
+            },
+            retry=ANY,
+        )
+        channel.subscriber.acknowledge.assert_not_called()
+        channel.publisher.publish.assert_not_called()
+        assert len(qdesc.unacked_ids) == 0
+        assert message.delivery_tag in channel.qos._dirty
+
+    @pytest.mark.parametrize("requeue", [False, True])
+    def test_basic_reject_without_pubsub_info(self, channel, requeue):
+        queue = "test_queue"
+        channel._queue_cache[channel.entity_name(queue)] = MagicMock()
+        channel.qos = QoS(channel)
+        channel._lookup = MagicMock(return_value=[queue])
+        data = (
+            b'{"properties": {"delivery_info": {"exchange": "ex", '
+            b'"routing_key": "rk"}, "delivery_mode": 1}}'
+        )
+        channel.subscriber.pull.return_value.received_messages = [
+            MagicMock(ack_id="ack_F", message=MagicMock(data=data)),
+        ]
+        message = channel.basic_get(queue, no_ack=False)
+        assert "gcpubsub_message" not in message.delivery_info
+
+        channel.basic_reject(message.delivery_tag, requeue=requeue)
+
+        channel.subscriber.acknowledge.assert_called_once()
+        channel.subscriber.modify_ack_deadline.assert_not_called()
+        assert channel.publisher.publish.call_count == int(requeue)
+        assert message.delivery_tag in channel.qos._dirty
+
+    def test_restore_unacked_nacks_messages(self, channel):
+        qdesc, _ = self._consume(channel, ["ack_C", "ack_D"])
+
+        assert channel.qos.restore_unacked() == []
+
+        channel.subscriber.modify_ack_deadline.assert_has_calls(
+            [
+                call(
+                    request={
+                        "subscription": qdesc.subscription_path,
+                        "ack_ids": [ack_id],
+                        "ack_deadline_seconds": 0,
+                    },
+                    retry=ANY,
+                )
+                for ack_id in ("ack_C", "ack_D")
+            ],
+            any_order=True,
+        )
+        assert channel.subscriber.modify_ack_deadline.call_count == 2
+        channel.subscriber.acknowledge.assert_not_called()
+        channel.publisher.publish.assert_not_called()
+        assert len(qdesc.unacked_ids) == 0
+        assert not channel.qos._delivered
+
+    def test_restore_publishes_copy_of_message_acked_when_pulled(
+        self, channel
+    ):
+        # transient messages are acked when pulled, so Pub/Sub
+        # no longer has them to redeliver.
+        qdesc, [message] = self._consume(
+            channel, ["ack_E"], delivery_mode=TRANSIENT_DELIVERY_MODE,
+        )
+        channel.subscriber.acknowledge.assert_called_once()
+
+        channel.basic_reject(message.delivery_tag, requeue=True)
+
+        channel.publisher.publish.assert_called_once_with(
+            qdesc.topic_path, ANY, routing_key="rk", retry=ANY,
+        )
+        channel.subscriber.modify_ack_deadline.assert_not_called()
+        assert message.delivery_tag in channel.qos._dirty
 
     def test_extend_unacked_deadline_batches_requests(self, channel):
         queue = "test_queue"
