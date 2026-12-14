@@ -877,12 +877,28 @@ class Queue(MaybeChannelBound):
             for attr, _ in cls.attrs
             if attr not in cls._from_dict_explicit_attrs and attr in options
         }
+        if kwargs.get('bindings'):
+            kwargs['bindings'] = [
+                cls._binding_from_dict(b) for b in kwargs['bindings']
+            ]
         return Queue(queue,
                      exchange=exchange,
                      routing_key=binding_key,
                      durable=q_durable,
                      auto_delete=q_auto_delete,
                      **kwargs)
+
+    @staticmethod
+    def _binding_from_dict(b):
+        # ``as_dict(recurse=True)`` dumps each binding (and its exchange)
+        # as a plain dict: turn those back into objects.
+        if not isinstance(b, dict):
+            return b
+        b = dict(b)
+        exchange = b.get('exchange')
+        if isinstance(exchange, dict):
+            b['exchange'] = Exchange(**exchange)
+        return binding(**b)
 
     def as_dict(self, recurse=False):
         res = super().as_dict(recurse)

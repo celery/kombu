@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import pickle
 from unittest.mock import Mock, call
 
@@ -459,6 +460,31 @@ class test_Queue:
             assert getattr(q2, attr) == getattr(q, attr), attr
         assert q2.exchange.name == 'fooex'
         assert q2.exchange.type == 'topic'
+
+    def test_as_dict_from_dict_roundtrip_with_bindings(self) -> None:
+        ex1 = Exchange('ex1', type='topic', durable=False)
+        ex2 = Exchange('ex2', type='headers', arguments={'x-a': 1})
+        q = Queue('foo', bindings=[
+            binding(ex1, routing_key='a.*'),
+            binding(ex2, arguments={'x-match': 'all'},
+                    unbind_arguments={'x-match': 'all'}),
+        ])
+        # The recursed dump is plain data, e.g. after a trip through JSON.
+        d = json.loads(json.dumps(q.as_dict(recurse=True)))
+        q2 = Queue.from_dict(d['name'], **d)
+
+        got = sorted(q2.bindings, key=lambda b: b.exchange.name)
+        assert [b.exchange for b in got] == [ex1, ex2]
+        assert got[0].exchange.durable is False
+        assert got[1].exchange.arguments == {'x-a': 1}
+        assert got[0].routing_key == 'a.*'
+        assert got[1].arguments == {'x-match': 'all'}
+        assert got[1].unbind_arguments == {'x-match': 'all'}
+
+    def test_from_dict_keeps_binding_objects(self) -> None:
+        b = binding(Exchange('ex1'), routing_key='rk')
+        q = Queue.from_dict('foo', bindings=[b])
+        assert q.bindings == {b}
 
     def test_from_dict_does_not_override_defaults(self) -> None:
         q = Queue.from_dict('foo', exchange='fooex')
