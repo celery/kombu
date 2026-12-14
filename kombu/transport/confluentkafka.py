@@ -290,9 +290,14 @@ class Channel(virtual.Channel):
         size = 0
         for assignment in consumer.assignment():
             topic_partition = TopicPartition(queue, assignment.partition)
-            (_, end_offset) = consumer.get_watermark_offsets(topic_partition)
+            low, high = consumer.get_watermark_offsets(topic_partition)
             [committed_offset] = consumer.committed([topic_partition])
-            size += end_offset - committed_offset.offset
+            # Without a usable commit (including OFFSET_INVALID before the
+            # first commit), count from the earliest retained offset.
+            start = committed_offset.offset
+            if not low <= start <= high:
+                start = low
+            size += high - start
         return size
 
     def _new_queue(self, queue, **kwargs):
