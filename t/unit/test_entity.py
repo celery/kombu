@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import pickle
 from unittest.mock import Mock, call
 
@@ -457,6 +458,41 @@ class test_Queue:
             if attr == 'exchange':
                 continue
             assert getattr(q2, attr) == getattr(q, attr), attr
+        assert q2.exchange.name == 'fooex'
+        assert q2.exchange.type == 'topic'
+
+    def test_as_dict_from_dict_roundtrip_dumped_exchange_dict(self) -> None:
+        q = Queue('foo', Exchange('fooex', type='topic', durable=False), 'rk')
+        d = q.as_dict(recurse=True)
+        # The recursed dump keeps the exchange as a plain dict:
+        # ``from_dict`` must rebuild it instead of corrupting it.
+        assert isinstance(d['exchange'], dict)
+        q2 = Queue.from_dict(d['name'], **d)
+
+        for attr, _ in Queue.attrs:
+            assert getattr(q2, attr) == getattr(q, attr), attr
+        assert q2.exchange.name == 'fooex'
+        assert q2.exchange.type == 'topic'
+        # the dumped exchange's own attributes must survive untouched
+        assert q2.exchange.durable is False
+
+    def test_as_dict_from_dict_roundtrip_dumped_exchange_json(self) -> None:
+        q = Queue('foo', Exchange('fooex', type='topic'), 'rk')
+        # e.g. after a trip through JSON, the dump is plain data.
+        d = json.loads(json.dumps(q.as_dict(recurse=True)))
+        q2 = Queue.from_dict(d['name'], **d)
+
+        assert q2.exchange.name == 'fooex'
+        assert q2.exchange.type == 'topic'
+        q2.declare(channel=Mock())
+
+    def test_as_dict_from_dict_roundtrip_dumped_exchange_object(self) -> None:
+        q = Queue('foo', Exchange('fooex', type='topic'), 'rk')
+        # ``as_dict()`` without ``recurse`` keeps the exchange as an object.
+        d = q.as_dict()
+        assert isinstance(d['exchange'], Exchange)
+        q2 = Queue.from_dict(d['name'], **d)
+
         assert q2.exchange.name == 'fooex'
         assert q2.exchange.type == 'topic'
 
