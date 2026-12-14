@@ -64,6 +64,7 @@ Transport Options
 from __future__ import annotations
 
 import string
+import threading
 from functools import partial
 from queue import Empty
 from typing import Any
@@ -146,14 +147,70 @@ class SendReceive:
     ):
         self.receiver: ServiceBusReceiver = receiver
         self.sender: ServiceBusSender = sender
+        self._lock = threading.Lock()
+        self._closed = False
 
     def close(self) -> None:
-        if self.receiver:
-            self.receiver.close()
+        with self._lock:
+            self._closed = True
+            receiver, sender = self.receiver, self.sender
             self.receiver = None
-        if self.sender:
-            self.sender.close()
             self.sender = None
+        if receiver:
+            receiver.close()
+        if sender:
+            sender.close()
+
+    def store(
+        self,
+        receiver: ServiceBusReceiver | None = None,
+        sender: ServiceBusSender | None = None,
+    ) -> bool:
+        """Store a sender/receiver unless this container is closed.
+
+        Returns False when close() already ran: the caller replaces
+        this container instead of resurrecting a field close() nulled,
+        so a concurrent queue-cache store can neither leak the new
+        sender nor undo the close.
+
+        A sender/receiver this container already has one of is not
+        kept: it is closed here, so two threads racing to store a
+        sender can never silently drop the loser's.
+        """
+        dropped_receiver = dropped_sender = None
+        with self._lock:
+            if self._closed:
+                return False
+            if self.sender is None:
+                self.sender = sender
+            elif sender is not None and sender is not self.sender:
+                dropped_sender = sender
+            if self.receiver is None:
+                self.receiver = receiver
+            elif receiver is not None and receiver is not self.receiver:
+                dropped_receiver = receiver
+        # Close outside the lock: close() can block on the network.
+        for dropped in (dropped_sender, dropped_receiver):
+            if dropped is not None:
+                try:
+                    dropped.close()
+                except Exception:
+                    logger.exception(
+                        "Failed to close dropped SendReceive object; continuing"
+                    )
+        return True
+
+    def take_sender(self) -> ServiceBusSender | None:
+        """Take the cached sender out of this container, if any.
+
+        The swap runs under the lock, so a sender a concurrent
+        store() is about to put in either lands after the take (and
+        stays cached) or is taken here — it is never dropped without
+        being closed. The caller closes the returned sender.
+        """
+        with self._lock:
+            sender, self.sender = self.sender, None
+            return sender
 
 
 class Channel(virtual.Channel):
@@ -227,14 +284,24 @@ class Channel(virtual.Channel):
         receiver: ServiceBusReceiver | None = None,
         sender: ServiceBusSender | None = None,
     ) -> SendReceive:
-        if name in self._queue_cache:
-            obj = self._queue_cache[name]
-            obj.sender = obj.sender or sender
-            obj.receiver = obj.receiver or receiver
-        else:
-            obj = SendReceive(receiver, sender)
-            self._queue_cache[name] = obj
-        return obj
+        while True:
+            obj = self._queue_cache.get(name)
+            if obj is not None and obj.store(receiver=receiver, sender=sender):
+                return obj
+            # Either first use, or the cached container was closed
+            # concurrently: install a fresh container, or store into
+            # the one another thread installed first.
+            fresh = SendReceive(receiver, sender)
+            obj = self._queue_cache.setdefault(name, fresh)
+            if obj is fresh:
+                return fresh
+            if obj.store(receiver=receiver, sender=sender):
+                return obj
+            # The container another thread installed was itself closed
+            # concurrently. Evict it only if it is still cached, then
+            # retry so a fresh container gets installed.
+            if self._queue_cache.get(name) is obj:
+                self._queue_cache.pop(name, None)
 
     def _get_asb_sender(self, queue: str) -> SendReceive:
         queue_obj = self._queue_cache.get(queue, None)
@@ -254,13 +321,15 @@ class Channel(virtual.Channel):
         reused.
         """
         obj = self._queue_cache.get(queue, None)
-        if obj is None or obj.sender is None:
+        if obj is None:
+            return
+        sender = obj.take_sender()
+        if sender is None:
             return
         try:
-            obj.sender.close()
+            sender.close()
         except Exception:
             pass
-        obj.sender = None
 
     @staticmethod
     def _receiver_cache_key(
