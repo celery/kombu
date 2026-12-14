@@ -310,7 +310,9 @@ class Connection:
         # transport given at construction time.
         if conn_params.get('transport'):
             _check_url_transport(conn_params['transport'])
-        self._init_params(**dict(self._initial_params, **conn_params))
+        # Like __init__, drop the parts the URL leaves out (None) so they
+        # don't replace userid, password, port, etc. given to the Connection.
+        self._init_params(**dict(self._initial_params, **dictfilter(conn_params)))
 
     def maybe_switch_next(self):
         """Switch to next URL given by the current failover strategy."""
