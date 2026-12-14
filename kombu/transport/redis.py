@@ -10,6 +10,13 @@ Features
 * Supports Queue TTL: Yes
 * Supports Message TTL: No
 
+Supported Servers
+=================
+Redis 6.2 and later is supported (6.2, 7.2, 7.4 and 8.x), and so is
+Valkey 7.2 and later. Redis 6.0 works on a best-effort basis for the
+5.7 series, but it no longer gets security fixes, so kombu logs an error
+when it connects to a server older than 6.2. Upgrade the server.
+
 Connection String
 =================
 Connection string has the following format:
@@ -50,13 +57,30 @@ Transport Options
 * ``fanout_patterns``
 * ``global_keyprefix``: (str) The global key prefix to be prepended to all keys
   used by Kombu
-* ``socket_timeout``
+* ``socket_timeout``: (float) Timeout in seconds for blocking socket
+  operations. Defaults to ``None`` (wait forever). Set it when the broker
+  can disappear without closing the TCP connection (failover, NAT or
+  firewall timeout): without it, a synchronous command such as a publish
+  waits forever on the dead connection, and the checks enabled by
+  ``health_check_interval`` never get a chance to run.
 * ``socket_connect_timeout``
 * ``socket_keepalive``
 * ``socket_keepalive_options``
 * ``queue_order_strategy``
 * ``max_connections``
-* ``health_check_interval``
+* ``health_check_interval``: (int) Passed to redis-py, and also the
+  interval in seconds of kombu's own checks of the long-lived pub/sub and
+  BRPOP connections. Defaults to ``25``; ``0`` disables them. A BRPOP
+  connection whose reply is overdue by more than
+  ``brpop_timeout + health_check_interval`` is dropped and reconnected, so a
+  consumer stuck on a half-open connection recovers within about
+  ``brpop_timeout + 2 * health_check_interval`` seconds (51 by default).
+  The BRPOP check runs with the event loop and with
+  :meth:`~kombu.Connection.drain_events`; the pub/sub check only with the
+  event loop. See ``socket_timeout``.
+
+  .. versionchanged:: 5.7.0
+     The BRPOP connection is checked too.
 * ``reauth_check_interval``: (int) How often, in seconds, to flush pending
   streaming re-authentication tokens (emitted by a
   ``redis.credentials.StreamingCredentialProvider`` such as the Entra ID /
@@ -84,22 +108,39 @@ Queue Arguments
   This is a per-queue argument and should be supplied via ``Queue(expires=...)``
   or ``Queue(..., queue_arguments={'x-expires': ...})`` rather than as a
   connection-level transport option.
+
+Replicas and failover
+=====================
+A node that answers a write with ``READONLY``, or ends a blocking read with
+``UNBLOCKED``, is handled as a lost connection: the consumer reconnects and
+tries again. This is what happens when the primary becomes a replica in a
+failover that keeps the old node running.
+
+A consumer whose URL points at a node that stays a replica (a reader
+endpoint, or a failover that was not reverted) therefore retries until the
+node accepts writes, where it used to stop with a channel error. Connecting
+to a replica works and the first write fails, so the wait between connection
+attempts does not apply: a Celery worker logs ``You can't write against a
+read only replica`` and reconnects several times a second.
+
+.. versionchanged:: 5.7.1
+    ``READONLY`` and ``UNBLOCKED`` replies are connection errors.
 """
 
 from __future__ import annotations
 
+import errno
 import functools
 import inspect
 import numbers
+import os
 import socket
 from bisect import bisect
 from collections import OrderedDict, namedtuple
 from contextlib import ExitStack, contextmanager
-from importlib.metadata import version
 from queue import Empty
-from time import time
+from time import monotonic, sleep, time
 
-from packaging.version import Version
 from vine import promise
 
 from kombu.exceptions import (BatchPublishError, InconsistencyError,
@@ -114,13 +155,14 @@ from kombu.utils.json import dumps, loads
 from kombu.utils.objects import cached_property
 from kombu.utils.scheduling import cycle_by_name
 from kombu.utils.url import _parse_url
+from kombu.utils.uuid import uuid
 
 from . import virtual
 
 try:
     import redis
     from redis import client, exceptions
-    _REDIS_GET_CONNECTION_WITHOUT_ARGS = Version(version("redis")) >= Version("5.3.0")
+    _REDIS_GET_CONNECTION_WITHOUT_ARGS = redis.VERSION[:2] >= (5, 3)
 except ImportError:  # pragma: no cover
     redis = None
     _REDIS_GET_CONNECTION_WITHOUT_ARGS = None
@@ -133,6 +175,10 @@ except ImportError:  # pragma: no cover
 
 
 logger = get_logger('kombu.transport.redis')
+
+#: Oldest Redis server kombu supports. Older ones get an error in the log.
+MIN_SERVER_VERSION = (6, 2)
+_server_version_checked = False
 crit, warning = logger.critical, logger.warning
 
 DEFAULT_PORT = 6379
@@ -149,6 +195,171 @@ SUBCLIENT_MAX_MISSED_HEALTH_CHECKS = 2
 #: tokens onto the long-lived BRPOP and pub/sub connections.  See
 #: :meth:`Channel.maybe_reauth` for why this is needed.
 DEFAULT_REAUTH_CHECK_INTERVAL = 10
+
+#: A binding table is swept once no consumer has refreshed it for this many
+#: times its queue's x-expires, and never under MIN_BINDING_TTL, so a consumer
+#: whose event loop stalls briefly does not lose its bindings.
+BINDING_EXPIRES_FACTOR = 2
+
+#: A binding table's lifetime in ms is never below this, so a consumer that
+#: can't run kombu for a while, such as a long task on Celery's solo pool,
+#: keeps its routing.
+MIN_BINDING_TTL = 60 * 60 * 1000
+
+#: Seconds between sweeps of overdue binding tables by each channel.
+BINDING_SWEEP_INTERVAL = 60
+
+#: Adds member ARGV[1] to binding table KEYS[1] and raises exchange ARGV[2]'s
+#: deadline in sorted set KEYS[2] to ARGV[3] ms from now, by the server clock.
+#: Binding tables never get a TTL, so a volatile-* eviction policy can't drop
+#: them. The deadline is compared in Lua rather than with ZADD GT, which needs
+#: Redis 6.2.
+REFRESH_BINDING = """
+redis.call('SADD', KEYS[1], ARGV[1])
+local now = redis.call('TIME')
+local ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+local deadline = ms + tonumber(ARGV[3])
+local current = redis.call('ZSCORE', KEYS[2], ARGV[2])
+if not current or tonumber(current) < deadline then
+    redis.call('ZADD', KEYS[2], deadline, ARGV[2])
+end
+"""
+
+#: Deletes up to ARGV[3] binding tables whose deadline in sorted set KEYS[1]
+#: has passed. ARGV[1] and ARGV[2] are the table and permanent-set keys
+#: without the exchange name. A table whose permanent set still lists a queue
+#: without x-expires is kept, and only its deadline is dropped.
+SWEEP_BINDINGS = """
+local now = redis.call('TIME')
+local ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+local overdue = redis.call(
+    'ZRANGEBYSCORE', KEYS[1], '-inf', ms, 'LIMIT', 0, tonumber(ARGV[3]))
+for _, exchange in ipairs(overdue) do
+    if redis.call('EXISTS', ARGV[2] .. exchange) == 0 then
+        redis.call('DEL', ARGV[1] .. exchange)
+    end
+    redis.call('ZREM', KEYS[1], exchange)
+end
+return #overdue
+"""
+
+#: Pops one message from the first non-empty list in KEYS[3..], the queues'
+#: priority lists in the order BRPOP took them, and, when ARGV[1 + q] is '1'
+#: for its queue q, records it in the unacked hash KEYS[1] and index KEYS[2]
+#: with score ARGV[1] in the same step, so a consumer that dies right after
+#: the pop leaves the message in ``unacked``. RPOP comes first: a full
+#: ``noeviction`` server allows it, and a script that wrote may write again.
+#: kombu writes ``properties`` last, so only that part is decoded, unless the
+#: message is laid out otherwise. A message that isn't kombu JSON is returned
+#: unrecorded. The last #ARGV - 1 keys are the queues' wake lists: while a
+#: queue has messages left, its wake list keeps a token, so another idle
+#: consumer wakes up. Returns ``{queue index (1-based), message, delivery tag
+#: recorded or '', 1 if every queue is now empty else 0, list index}``, or
+#: nil.
+POP_UNACKED = """
+-- Encodes s as Python's json.dumps does, if s is printable ASCII.
+local function encode(s)
+    if type(s) == 'string' and not string.find(s, '[%c\\128-\\255]') then
+        return '"' .. string.gsub(s, '[\\\\"]', '\\\\%0') .. '"'
+    end
+end
+
+local function properties(item)
+    -- The last '"properties": {' near the end, if its object runs to the
+    -- message's closing brace, is the top-level one.
+    local from, at = math.max(2, #item - 2048), nil
+    while true do
+        local i = string.find(item, '"properties": {', from, true)
+        if not i then
+            break
+        end
+        at, from = i, i + 1
+    end
+    if at and string.sub(item, -1) == '}' then
+        local c = string.sub(item, at - 1, at - 1)
+        if c == ' ' or c == '{' then
+            local ok, p = pcall(cjson.decode, string.sub(item, at + 14, -2))
+            if ok and type(p) == 'table' then
+                return p
+            end
+        end
+    end
+    local ok, m = pcall(cjson.decode, item)
+    if ok and type(m) == 'table' and type(m['properties']) == 'table' then
+        return m['properties']
+    end
+end
+
+local nqueues = #ARGV - 1
+local nlists = #KEYS - 2 - nqueues
+for i = 1, nlists do
+    local item = redis.call('RPOP', KEYS[2 + i])
+    if item then
+        local q = (i - 1) % nqueues + 1
+        local lists = {}
+        for j = q, nlists, nqueues do
+            lists[#lists + 1] = KEYS[2 + j]
+        end
+        local empty = 0
+        if redis.call('EXISTS', unpack(lists)) > 0 then
+            local wake = KEYS[2 + nlists + q]
+            if redis.call('LLEN', wake) == 0 then
+                redis.call('LPUSH', wake, '1')
+                for _, key in ipairs(lists) do
+                    local ttl = redis.call('PTTL', key)
+                    if ttl ~= -2 then
+                        if ttl > 0 then
+                            redis.call('PEXPIRE', wake, ttl)
+                        end
+                        break
+                    end
+                end
+            end
+        elseif nqueues == 1 or
+                redis.call('EXISTS', unpack(KEYS, 3, 2 + nlists)) == 0 then
+            empty = 1
+        end
+        local tag = ''
+        if ARGV[1 + q] == '1' then
+            local p = properties(item) or {}
+            local di = type(p['delivery_info']) == 'table'
+                and p['delivery_info'] or {}
+            -- As QoS.append writes it: '[message, exchange, routing key]'.
+            local exchange = encode(di['exchange'])
+            local routing_key = encode(di['routing_key'])
+            if encode(p['delivery_tag']) and #p['delivery_tag'] > 0
+                    and exchange and routing_key then
+                tag = p['delivery_tag']
+                redis.call('ZADD', KEYS[2], ARGV[1], tag)
+                redis.call('HSET', KEYS[1], tag, '[' .. item .. ', ' ..
+                    exchange .. ', ' .. routing_key .. ']')
+            end
+        end
+        return {q, item, tag, empty, i}
+    end
+end
+"""
+
+#: Puts message ARGV[2] back at the end of list KEYS[3] that RPOP takes from,
+#: and pushes a token to wake list KEYS[4]. If the pop script recorded it
+#: under tag ARGV[1] in the unacked hash KEYS[1], it drops that record first,
+#: and does nothing if the record is gone, or is another delivery's: its
+#: score in the index KEYS[2] is no longer ARGV[3], the pop's. A restore
+#: already put the message back then, and it may have been popped again.
+PUT_BACK = """
+if ARGV[1] ~= '' then
+    local score = redis.call('ZSCORE', KEYS[2], ARGV[1])
+    if not score or tonumber(score) ~= tonumber(ARGV[3]) then
+        return 0
+    end
+    redis.call('HDEL', KEYS[1], ARGV[1])
+    redis.call('ZREM', KEYS[2], ARGV[1])
+end
+redis.call('RPUSH', KEYS[3], ARGV[2])
+redis.call('LPUSH', KEYS[4], '1')
+redis.call('LTRIM', KEYS[4], 0, 0)
+return 1
+"""
 
 PRIORITY_STEPS = [0, 3, 6, 9]
 
@@ -191,6 +402,10 @@ def get_redis_error_classes():
             exceptions.BusyLoadingError,
             exceptions.AuthenticationError,
             exceptions.TimeoutError,
+            # The node became a replica (a failover that keeps it running):
+            # no write works on this connection any more, so the consumer
+            # has to reconnect, as it does when the node is down.
+            exceptions.ReadOnlyError,
             # A stale fd can still fire on_readable for a channel that was
             # already dropped after a broker restart (#2582): the poller
             # guard from #2561 makes the common path a debug log, but any
@@ -210,20 +425,64 @@ def get_redis_ConnectionError():
     return exceptions.ConnectionError
 
 
+class _CommandSent(Empty):
+    """A reply delivered nothing, and the channel sent its next command."""
+
+
 class MutexHeld(Exception):
     """Raised when another party holds the lock."""
 
 
+_restore_lock_tokens = {}
+
+
+def _restore_lock_token():
+    """Return what this process stores in the restore lock (see Mutex).
+
+    One token per process, kept for its lifetime: a consumer that lost its
+    connection in the sweep comes back on a new channel, and has to find
+    its own lock.  A forked child gets a token of its own, since the
+    tokens are kept by process id.
+    """
+    pid = os.getpid()
+    token = _restore_lock_tokens.get(pid)
+    if token is None:
+        # setdefault: two threads on their first sweep get the same token.
+        token = _restore_lock_tokens.setdefault(pid, uuid())
+    return token
+
+
+def _take_over_own_lock(client, lock, token):
+    """Take over a lock that still holds ``token``, and reset its expiry.
+
+    The check and the new expiry are one script on the server, so a lock
+    that another client took in the meantime is left alone.
+    """
+    lock.local.token = client.get_encoder().encode(token)
+    try:
+        return lock.reacquire()
+    except exceptions.LockNotOwnedError:
+        lock.local.token = None
+        return False
+
+
 @contextmanager
-def Mutex(client, name, expire):
+def Mutex(client, name, expire, token=None):
     """Acquire redis lock in non blocking way.
 
     Raise MutexHeld if not successful.
+
+    ``token`` is the value stored in the lock. A caller that passes the
+    same token every time gets back a lock it could not release, for
+    example because the connection was lost in the block: without that,
+    nobody enters until the lock expires.
     """
     lock = client.lock(name, timeout=expire)
     lock_acquired = False
     try:
-        lock_acquired = lock.acquire(blocking=False)
+        lock_acquired = lock.acquire(blocking=False, token=token)
+        if not lock_acquired and token is not None:
+            lock_acquired = _take_over_own_lock(client, lock, token)
         if lock_acquired:
             yield
         else:
@@ -256,6 +515,7 @@ class GlobalKeyPrefixMixin:
         "HSET",
         "LLEN",
         "LPUSH",
+        "LTRIM",
         "PUBLISH",
         "RPUSH",
         "RPOP",
@@ -266,13 +526,16 @@ class GlobalKeyPrefixMixin:
         "ZADD",
         "ZRANGE",
         "ZREM",
+        "ZREVRANGEBYSCORE",
         "PEXPIRE",
     ]
 
     PREFIXED_COMPLEX_COMMANDS = {
         "DEL": {"args_start": 0, "args_end": None},
         "BRPOP": {"args_start": 0, "args_end": -1},
+        "BLPOP": {"args_start": 0, "args_end": -1},
         "EVALSHA": {"args_start": 2, "args_end": 3},
+        "EXISTS": {"args_start": 0, "args_end": None},
         "WATCH": {"args_start": 0, "args_end": None},
     }
 
@@ -413,8 +676,16 @@ class QoS(virtual.QoS):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._vrestore_count = 0
+        #: Tags of messages the pop script recorded in ``unacked``: to
+        #: None, or to the other tag it recorded the message under.
+        self._recorded = {}
 
     def append(self, message, delivery_tag):
+        replaces = None
+        if delivery_tag in self._recorded:
+            replaces = self._recorded.pop(delivery_tag)
+            if replaces is None:
+                return self._append_recorded(message, delivery_tag)
         delivery = message.delivery_info
         EX, RK = delivery['exchange'], delivery['routing_key']
         # TODO: Remove this once we solely on Redis-py 3.0.0+
@@ -427,9 +698,17 @@ class QoS(virtual.QoS):
         with self.pipe_or_acquire() as pipe:
             pipe.zadd(self.unacked_index_key, *zadd_args) \
                 .hset(self.unacked_key, delivery_tag,
-                      dumps([message._raw, EX, RK])) \
-                .execute()
+                      dumps([message._raw, EX, RK]))
+            if replaces:
+                # In the same transaction, drop the record the pop script
+                # wrote under another tag.
+                self._remove_from_indices(replaces, pipe)
+            pipe.execute()
             super().append(message, delivery_tag)
+
+    def _append_recorded(self, message, delivery_tag):
+        """Track a message the pop script already recorded in unacked."""
+        super().append(message, delivery_tag)
 
     def restore_unacked(self, client=None):
         with self.channel.conn_or_acquire(client) as client:
@@ -471,7 +750,8 @@ class QoS(virtual.QoS):
             ceil = time() - self.visibility_timeout
             try:
                 with Mutex(client, self.unacked_mutex_key,
-                           self.unacked_mutex_expire):
+                           self.unacked_mutex_expire,
+                           token=_restore_lock_token()):
                     # ZREVRANGEBYSCORE is deprecated since Redis 6.2 and is
                     # not implemented by every Redis-compatible server
                     # (#2050); ``ZRANGE ... BYSCORE REV`` is the documented
@@ -480,10 +760,17 @@ class QoS(virtual.QoS):
                     # and returns the same rows as the old command.  The
                     # ``byscore``/``offset``/``num`` arguments need redis-py
                     # >= 4.0, which ``_get_client`` guarantees.
-                    visible = client.zrange(
-                        self.unacked_index_key, ceil, 0,
-                        desc=True, byscore=True,
-                        offset=num and start, num=num, withscores=True)
+                    try:
+                        visible = client.zrange(
+                            self.unacked_index_key, ceil, 0,
+                            desc=True, byscore=True,
+                            offset=num and start, num=num, withscores=True)
+                    except self.channel.ResponseError:
+                        # Redis < 6.2 has no ``BYSCORE``/``REV`` on ZRANGE
+                        # (#2819), so fall back to the old command there.
+                        visible = client.zrevrangebyscore(
+                            self.unacked_index_key, ceil, 0,
+                            start=num and start, num=num, withscores=True)
                     for tag, score in visible or []:
                         self.restore_by_tag(tag, client)
             except MutexHeld:
@@ -523,6 +810,20 @@ class QoS(virtual.QoS):
         return self.channel.visibility_timeout
 
 
+def _socket_readable(sock):
+    """Return whether ``sock`` has data to read, without consuming it.
+
+    ``Connection.can_read()`` would pull the pending reply into the parser
+    buffer, where the event loop no longer sees the socket as readable.
+    """
+    poller = poll()
+    try:
+        poller.register(sock, READ)
+        return bool(poller.poll(0))
+    finally:
+        poller.close()
+
+
 class MultiChannelPoller:
     """Async I/O poller for Redis transport."""
 
@@ -541,6 +842,8 @@ class MultiChannelPoller:
         self._fd_to_chan = {}
         # channel -> socket map
         self._chan_to_sock = {}
+        # Paused BRPOP replies retain their connection and registration.
+        self._paused_brpop = {}
         # poll implementation (epoll/kqueue/select)
         self.poller = poll()
         # one-shot callbacks called after reading from socket.
@@ -555,18 +858,90 @@ class MultiChannelPoller:
         self._channels.clear()
         self._fd_to_chan.clear()
         self._chan_to_sock.clear()
+        self._paused_brpop.clear()
 
     def add(self, channel):
         self._channels.add(channel)
 
     def discard(self, channel):
         self._channels.discard(channel)
+        for fd, (chan, _, _, _) in list(self._paused_brpop.items()):
+            if chan is channel:
+                self._discard_paused_brpop(fd)
 
     def _on_connection_disconnect(self, connection):
+        self._discard_paused_connection(connection)
+        disconnected = set()
+        for key in list(self._chan_to_sock):
+            channel, client, type = key
+            if client.connection is connection:
+                del self._chan_to_sock[key]
+                disconnected.add((channel, type))
+        for fd, channel_and_type in list(self._fd_to_chan.items()):
+            if channel_and_type in disconnected:
+                del self._fd_to_chan[fd]
+                try:
+                    self.poller.unregister(fd)
+                except (KeyError, AttributeError, TypeError, ValueError):
+                    pass
+                except OSError as exc:
+                    if exc.errno != errno.EBADF:
+                        raise
+        if disconnected:
+            return
         try:
             self.poller.unregister(connection._sock)
         except (AttributeError, TypeError, ValueError):
             pass
+
+    def _unregister_from_poll(self, fileno):
+        self.poller.unregister(fileno)
+
+    def _pause_brpop(self, channel, fileno):
+        if fileno not in self._paused_brpop:
+            connection = channel._in_poll
+            self._unregister_from_poll(fileno)
+            self._paused_brpop[fileno] = (
+                channel, channel.client, connection, connection._sock,
+            )
+
+    def _discard_paused_brpop(self, fileno):
+        channel, client, _, sock = self._paused_brpop.pop(fileno)
+        ident = channel, client, 'BRPOP'
+        # A reconnect may already have replaced this registration, possibly
+        # reusing the same fd. Never remove the new socket's registration.
+        if self._chan_to_sock.get(ident) is sock:
+            del self._chan_to_sock[ident]
+            if self._fd_to_chan.get(fileno) == (channel, 'BRPOP'):
+                del self._fd_to_chan[fileno]
+
+    def _discard_paused_connection(self, connection):
+        for fd, (_, _, conn, _) in list(self._paused_brpop.items()):
+            if conn is connection:
+                self._discard_paused_brpop(fd)
+
+    def _update_brpop_polling(self):
+        for fd, (channel, redis_client, connection, sock) in list(
+                self._paused_brpop.items()):
+            ident = channel, redis_client, 'BRPOP'
+            if (channel._in_poll is not connection or
+                    connection._sock is not sock or
+                    self._chan_to_sock.get(ident) is not sock or
+                    self._fd_to_chan.get(fd) != (channel, 'BRPOP')):
+                self._discard_paused_brpop(fd)
+            elif channel.qos.can_consume():
+                self.poller.register(sock, self.eventflags)
+                del self._paused_brpop[fd]
+
+        for fd, (channel, type) in list(self._fd_to_chan.items()):
+            if (type == 'BRPOP' and channel._in_poll and
+                    channel._wait_for_wake and
+                    not channel.qos.can_consume()):
+                # A pending wait holds at most a wake-up token. Keep it
+                # intact until credit returns, but stop polling the readable
+                # socket so it cannot spin the event loop. A pop's reply is
+                # read instead, to put its message back.
+                self._pause_brpop(channel, fd)
 
     def _register(self, channel, client, type):
         if (channel, client, type) in self._chan_to_sock:
@@ -597,7 +972,11 @@ class MultiChannelPoller:
             channel._in_poll = False
             self._register(*ident)
         if not channel._in_poll:  # send BRPOP
+            sock = channel.client.connection._sock
             channel._brpop_start()
+            if channel.client.connection._sock is not sock:
+                # A health-check retry can replace the socket while sending.
+                self._register(*ident)
 
     def _register_LISTEN(self, channel):
         """Enable LISTEN mode for channel."""
@@ -608,6 +987,7 @@ class MultiChannelPoller:
             channel._subscribe()  # send SUBSCRIBE
 
     def on_poll_start(self):
+        self._update_brpop_polling()
         for channel in self._channels:
             if channel.active_queues:           # BRPOP mode?
                 if channel.qos.can_consume():
@@ -641,6 +1021,19 @@ class MultiChannelPoller:
                     )
                     return
 
+    def maybe_refresh_binding_expiry(self):
+        for channel in self._channels:
+            try:
+                channel.maybe_refresh_binding_expiry()
+            except channel.connection_errors:
+                logger.debug('maybe_refresh_binding_expiry: connection '
+                             'error, will retry', exc_info=True)
+            except channel.ResponseError:
+                # Such as scripts refused on a full noeviction server, where
+                # BRPOP still works, so consuming goes on.
+                logger.warning('maybe_refresh_binding_expiry: Redis error, '
+                               'will retry', exc_info=True)
+
     def maybe_check_subclient_health(self):
         for channel in self._channels:
             # only if subclient property is cached
@@ -673,6 +1066,29 @@ class MultiChannelPoller:
                     )
                     return
 
+    def maybe_check_brpop_health(self):
+        now = monotonic()
+        for channel in self._channels:
+            connection = channel._in_poll
+            if not connection or channel._brpop_sent_at is None \
+                    or not channel.brpop_timeout \
+                    or not channel.health_check_interval:
+                continue
+            # BRPOP is sent with a server-side timeout, so a live server
+            # always replies within ``brpop_timeout``.  A half-open socket
+            # never becomes readable and no socket timeout applies to the
+            # event loop, so drop the connection once the reply is overdue.
+            waited = now - channel._brpop_sent_at
+            if waited < channel.brpop_timeout + channel.health_check_interval:
+                continue
+            sock = getattr(connection, '_sock', None)
+            if sock is None or _socket_readable(sock):
+                continue
+            warning(
+                'Redis BRPOP got no reply for %.0f seconds; '
+                'dropping stale connection', waited)
+            connection.disconnect()
+
     def maybe_reauth(self):
         for channel in self._channels:
             try:
@@ -688,15 +1104,29 @@ class MultiChannelPoller:
                 return
 
     def on_readable(self, fileno):
+        if fileno in self._paused_brpop:
+            return
         chan_type = self._fd_to_chan.get(fileno)
         if chan_type is None:
             logger.debug('on_readable: fd %r not mapped, ignoring', fileno)
             return
         chan, type = chan_type
-        if chan.qos.can_consume():
+        if chan.qos.can_consume() or (
+                type == 'BRPOP' and chan._in_poll and
+                not chan._wait_for_wake):
+            # Without credit, a pop's reply puts its message back.
             chan.handlers[type]()
+        elif type == 'BRPOP':
+            if chan._in_poll:
+                self._pause_brpop(chan, fileno)
+            else:
+                # Nothing is expected without a pending BRPOP: the server
+                # closed the idle connection. Reconnect once credit returns.
+                chan.client.connection.disconnect()
 
     def handle_event(self, fileno, event):
+        if fileno in self._paused_brpop:
+            return
         chan_type = self._fd_to_chan.get(fileno)
         if chan_type is None:
             logger.debug('handle_event: fd %r not mapped, ignoring', fileno)
@@ -710,19 +1140,24 @@ class MultiChannelPoller:
     def get(self, callback, timeout=None):
         self._in_protected_read = True
         try:
-            for channel in self._channels:
-                if channel.active_queues:           # BRPOP mode?
-                    if channel.qos.can_consume():
-                        self._register_BRPOP(channel)
-                if channel.active_fanout_queues:    # LISTEN mode?
-                    self._register_LISTEN(channel)
+            # Without an event loop there is no timer, so refresh here,
+            # before can_consume() can skip BRPOP below.
+            self.maybe_refresh_binding_expiry()
+            self.on_poll_start()
 
-            events = self.poller.poll(timeout)
-            if events:
-                for fileno, event in events:
-                    ret = self.handle_event(fileno, event)
-                    if ret:
-                        return
+            if self._paused_brpop and not self.fds:
+                # select() cannot wait on empty sets on Windows. Also recheck
+                # credit periodically when drain_events has no timeout.
+                sleep(min(timeout, 1) if timeout is not None else 1)
+                events = []
+            else:
+                events = self._poll_and_handle(timeout)
+                if events is None:
+                    return
+            if not events:
+                # drain_events() consumers have no event loop timer to
+                # catch a half-open BRPOP connection.
+                self.maybe_check_brpop_health()
             # - no new data, so try to restore messages.
             # - reset active redis commands.
             self.maybe_restore_messages()
@@ -737,9 +1172,29 @@ class MultiChannelPoller:
                 else:
                     fun()
 
+    def _poll_and_handle(self, timeout):
+        """Handle the events of one poll; None once a handler returned.
+
+        A handler that sent its next command gets its reply waited for,
+        within what's left of ``timeout``.
+        """
+        deadline = None if timeout is None else monotonic() + timeout
+        while True:
+            events = self.poller.poll(timeout)
+            try:
+                for fileno, event in events:
+                    if self.handle_event(fileno, event):
+                        return None
+            except _CommandSent:
+                if deadline is not None:
+                    timeout = max(deadline - monotonic(), 0)
+                continue
+            return events
+
     @property
     def fds(self):
-        return self._fd_to_chan
+        return {fd: chan for fd, chan in self._fd_to_chan.items()
+                if fd not in self._paused_brpop}
 
 
 def _batch_publish_retry_safe(connection_kwargs):
@@ -859,9 +1314,19 @@ class Channel(virtual.Channel):
     _closing = False
     supports_fanout = True
     keyprefix_queue = '_kombu.binding.%s'
+    keyprefix_binding_deadlines = '_kombu.binding_deadlines'
+    keyprefix_binding_permanent = '_kombu.binding_permanent.%s'
     keyprefix_fanout = '/{db}.'
     sep = '\x06\x16'
     _in_poll = False
+    _brpop_sent_at = None
+    #: The index score the pop in flight records its message with.
+    _pop_score = None
+    #: Set once a pop finds every queue empty: the next command then waits
+    #: on the queues' wake lists instead.
+    _wait_for_wake = False
+    #: Queues of the pop in flight.
+    _pop_queues = ()
     _in_listen = False
     _fanout_queues = {}
     ack_emulation = True
@@ -981,6 +1446,7 @@ class Channel(virtual.Channel):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
+        self._owner_pid = os.getpid()
         if not self.ack_emulation:  # disable visibility timeout
             self.QoS = virtual.QoS
         self._registered = False
@@ -990,6 +1456,9 @@ class Channel(virtual.Channel):
         self._sentinel_manager = None
         self._async_sentinel_manager = None
         self._expires = {}
+        self._no_ack_queues = set()
+        self._binding_expiry_refreshed_at = float('-inf')
+        self._bindings_swept_at = float('-inf')
         self._queue_cycle = cycle_by_name(self.queue_order_strategy)()
         self.Client = self._get_client()
         self.ResponseError = self._get_response_error()
@@ -1013,6 +1482,7 @@ class Channel(virtual.Channel):
         except Exception:
             self._disconnect_pools()
             raise
+        self._check_server_version()
 
         self.connection.cycle.add(self)  # add to channel poller.
         # and set to true after successfully added channel to the poll.
@@ -1087,6 +1557,12 @@ class Channel(virtual.Channel):
                 (pipe.lpush if leftmost else pipe.rpush)(
                     self._q_for_pri(queue, pri), dumps(payload),
                 )
+                pipe.lpush(self._wake_key(queue), 1).ltrim(
+                    self._wake_key(queue), 0, 0)
+        except self.connection_errors:
+            # Abort the transaction: it would otherwise remove the message
+            # from the unacked hash without requeueing it.
+            raise
         except Exception:
             crit('Could not restore message: %r', payload, exc_info=True)
 
@@ -1115,6 +1591,13 @@ class Channel(virtual.Channel):
             self.active_fanout_queues.add(queue)
             self._fanout_to_queue[exchange] = queue
         ret = super().basic_consume(queue, *args, **kwargs)
+        # The base class requires no_ack, so the call above raised unless
+        # it was passed by keyword or as the first positional argument.
+        no_ack = kwargs['no_ack'] if 'no_ack' in kwargs else args[0]
+        if no_ack:
+            self._no_ack_queues.add(queue)
+        else:
+            self._no_ack_queues.discard(queue)
 
         # Update fair cycle between queues.
         #
@@ -1263,53 +1746,183 @@ class Channel(virtual.Channel):
         self.connection._deliver(message, self._fanout_to_queue[exchange])
         return True
 
+    def _check_server_version(self):
+        """Log an error, once per process, if the server is too old."""
+        global _server_version_checked
+        if _server_version_checked:
+            return
+        _server_version_checked = True
+        try:
+            version = self.client.info('server').get('redis_version', '')
+            parsed = tuple(int(part) for part in version.split('.')[:2])
+        except Exception:  # pylint: disable=broad-except
+            return  # Not answered, or not a version: nothing to say.
+        if parsed < MIN_SERVER_VERSION:
+            logger.error(
+                'Redis server %s is older than %s, the oldest version kombu '
+                'supports. It works on a best-effort basis only, and it no '
+                'longer gets security fixes: upgrade the server.',
+                version, '.'.join(map(str, MIN_SERVER_VERSION)))
+
+    def _wake_key(self, queue):
+        return f'{queue}{self.sep}wake'
+
+    def _pop_unacked_args(self, queues, record):
+        """Return the keys and args of :data:`POP_UNACKED` for ``queues``.
+
+        ``record`` says, per queue, whether to record its message.
+        """
+        lists = [self._q_for_pri(queue, pri) for pri in self.priority_steps
+                 for queue in queues]
+        # The prefixed client prefixes only the first key of an EVALSHA.
+        keys = [self.unacked_key, *(
+            self.global_keyprefix + key for key in
+            [self.unacked_index_key, *lists, *map(self._wake_key, queues)])]
+        return keys, [time(), *('1' if r else '0' for r in record)]
+
     def _brpop_start(self, timeout=None):
         if timeout is None:
             timeout = self.brpop_timeout
         queues = self._queue_cycle.consume(len(self.active_queues))
         if not queues:
             return
-        keys = [self._q_for_pri(queue, pri) for pri in self.priority_steps
-                for queue in queues] + [timeout or 0]
-        self._in_poll = self.client.connection
-
-        command_args = ['BRPOP', *keys]
+        if self._wait_for_wake:
+            # Wait for a publisher's token. The timeout ends the wait too,
+            # for messages published without one.
+            command_args = ['BLPOP', *map(self._wake_key, queues),
+                            timeout or 0]
+        else:
+            self._pop_queues = queues
+            keys, args = self._pop_unacked_args(queues, [
+                self.ack_emulation and queue not in self._no_ack_queues
+                for queue in queues])
+            command_args = ['EVALSHA', self._pop_unacked.sha, len(keys),
+                            *keys, *args]
+            self._pop_score = args[0]
         if self.global_keyprefix:
             command_args = self.client._prefix_args(command_args)
 
         self.client.connection.send_command(*command_args)
+        self._in_poll = self.client.connection
+        self._brpop_sent_at = monotonic()
 
     def _brpop_read(self, **options):
+        waited = self._wait_for_wake
         try:
             try:
-                dest__item = self.client.parse_response(self.client.connection,
-                                                        'BRPOP',
-                                                        **options)
+                reply = self.client.parse_response(
+                    self.client.connection, 'BLPOP' if waited else 'EVALSHA',
+                    **options)
             except self.connection_errors:
                 # if there's a ConnectionError, disconnect so the next
                 # iteration will reconnect automatically.
                 self.client.connection.disconnect()
                 raise
-            if dest__item:
-                dest, item = dest__item
-                dest = bytes_to_str(dest).rsplit(self.sep, 1)[0]
-                self._queue_cycle.rotate(dest)
-                self.connection._deliver(loads(bytes_to_str(item)), dest)
-                return True
-            else:
+            except exceptions.NoScriptError:
+                # A restart or failover emptied the script cache.
+                self.client.script_load(POP_UNACKED)
                 raise Empty()
+            except self.ResponseError as exc:
+                if not str(exc).startswith('UNBLOCKED'):
+                    raise
+                # The server ended the blocking pop: the node became a
+                # replica, or an operator sent CLIENT UNBLOCK <id> ERROR.
+                # Both are handled as a lost connection (see ReadOnlyError
+                # in get_redis_error_classes()), so don't narrow this to
+                # the replica message.
+                self.client.connection.disconnect()
+                raise exceptions.ConnectionError(str(exc)) from exc
+            if reply and not waited:
+                index, item, tag, empty, position = reply
+                dest = self._pop_queues[int(index) - 1]
+                if (not self.qos.can_consume() or monotonic() -
+                        self._brpop_sent_at >= self.visibility_timeout):
+                    # The credit went while the reply was on its way, or
+                    # the reply is as old as the visibility timeout, so a
+                    # restore may have put the message back already: put
+                    # it back rather than deliver it, unless that happened.
+                    self._put_back(dest, int(position), item, tag)
+                    raise Empty()
+                # Every queue is empty: wait for a token next.
+                self._wait_for_wake = bool(int(empty))
+                self._queue_cycle.rotate(dest)
+                self._deliver_popped(self._load_popped(item, tag), dest,
+                                     bytes_to_str(tag))
+                return True
         finally:
             self._in_poll = None
             # The BRPOP connection is now idle (its reply has been fully
             # consumed and no new BRPOP has been issued yet): this is the
             # safe moment to flush any pending streaming re-auth token.
             self._flush_brpop_reauth()
+        # Delivered nothing: send the next command now, the wait on the wake
+        # lists after an empty pop, or the pop after a wait.
+        self._wait_for_wake = not waited
+        if not self._closing and self.qos.can_consume():
+            self._brpop_start()
+            if self._in_poll and (reply or not waited):
+                # Not after a wait that timed out: drain_events() waits for
+                # the reply rather than sleep ``polling_interval`` first.
+                raise _CommandSent()
+        raise Empty()
+
+    def _put_back(self, queue, position, item, tag):
+        pri = self.priority_steps[(position - 1) // len(self._pop_queues)]
+        # The prefixed client prefixes only the first key of an EVALSHA.
+        keys = [self.unacked_key, *(self.global_keyprefix + key for key in [
+            self.unacked_index_key, self._q_for_pri(queue, pri),
+            self._wake_key(queue)])]
+        with self.conn_or_acquire() as client:
+            self._put_back_script(keys=keys, args=[tag, item, self._pop_score],
+                                  client=client)
+
+    @cached_property
+    def _put_back_script(self):
+        return self._create_client().register_script(PUT_BACK)
+
+    def _load_popped(self, item, tag):
+        try:
+            return loads(bytes_to_str(item))
+        except Exception:
+            # Not JSON after all: drop the record, as a message that can't
+            # be loaded is dropped without one.
+            if tag:
+                self._drop_record(bytes_to_str(tag))
+            raise
+
+    def _deliver_popped(self, payload, queue, tag):
+        """Deliver a message the script recorded under ``tag``, if any."""
+        if not tag:
+            return self.connection._deliver(payload, queue)
+        own = payload['properties']['delivery_tag']
+        # The QoS records it again under its own tag, if the script read
+        # another one.
+        self.qos._recorded[own] = None if self._recorded_as(
+            payload, tag) else tag
+        try:
+            self.connection._deliver(payload, queue)
+        finally:
+            self.qos._recorded.pop(own, None)
+
+    def _recorded_as(self, payload, tag):
+        """Whether the script recorded the message under kombu's tag."""
+        own = payload.get('properties', {}).get('delivery_tag')
+        if not tag or tag == own:
+            return bool(tag)
+        warning('Redis pop script recorded delivery tag %r for a message '
+                'with tag %r: recording it under %r instead.', tag, own, own)
+        return False
+
+    def _drop_record(self, tag):
+        self.qos._remove_from_indices(tag).execute()
 
     def _poll_error(self, type, **options):
         if type == 'LISTEN':
             self.subclient.parse_response()
         else:
-            self.client.parse_response(self.client.connection, type)
+            self.client.parse_response(
+                self.client.connection,
+                'BLPOP' if self._wait_for_wake else 'EVALSHA')
 
     @staticmethod
     def _pending_reauth_token(connection):
@@ -1448,16 +2061,40 @@ class Channel(virtual.Channel):
         self._in_listen = None
         connection.disconnect()
 
-    def _get(self, queue):
-        with self.conn_or_acquire() as client:
-            for pri in self.priority_steps:
-                item = client.rpop(self._q_for_pri(queue, pri))
-                if item:
-                    self._maybe_update_queues_expire(client, queue)
-                    return loads(bytes_to_str(item))
+    def basic_get(self, queue, no_ack=False, **kwargs):
+        """Get message by direct access (synchronous)."""
+        try:
+            payload, tag = self._pop(queue, record=not no_ack)
+        except Empty:
+            return None
+        message = self.Message(payload, channel=self)
+        if self._recorded_as(payload, tag):
+            self.qos._append_recorded(message, message.delivery_tag)
+        elif not no_ack:
+            if tag:
+                # Recorded under another tag: append() replaces that record.
+                self.qos._recorded[message.delivery_tag] = tag
+            self.qos.append(message, message.delivery_tag)
+        return message
 
+    def _get(self, queue):
+        return self._pop(queue)[0]
+
+    def _pop(self, queue, record=False):
+        """Pop a message: the payload, and the tag the script recorded."""
+        keys, args = self._pop_unacked_args(
+            [queue], [record and self.ack_emulation])
+        with self.conn_or_acquire() as client:
+            reply = self._pop_unacked(keys=keys, args=args, client=client)
             self._maybe_update_queues_expire(client, queue)
+        if not reply:
             raise Empty()
+        _, item, tag, _, _ = reply
+        return self._load_popped(item, tag), bytes_to_str(tag)
+
+    @cached_property
+    def _pop_unacked(self):
+        return self._create_client().register_script(POP_UNACKED)
 
     def _size(self, queue):
         with self.conn_or_acquire() as client:
@@ -1488,8 +2125,13 @@ class Channel(virtual.Channel):
         key = self._q_for_pri(queue, pri)
         publish_batch = kwargs.pop('_publish_batch', None)
 
+        # A token in the queue's wake list wakes an idle consumer.
+        wake = self._wake_key(queue)
+
         if publish_batch is not None:
             publish_batch.add('lpush', key, dumps(message))
+            publish_batch.add('lpush', wake, 1)
+            publish_batch.add('ltrim', wake, 0, 0)
             if self._expires and queue in self._expires:
                 for p in self.priority_steps:
                     publish_batch.add(
@@ -1497,17 +2139,20 @@ class Channel(virtual.Channel):
                         self._q_for_pri(queue, p),
                         self._expires[queue],
                     )
+                publish_batch.add('pexpire', wake, self._expires[queue])
             return
 
+        expiring = bool(self._expires and queue in self._expires)
         with self.conn_or_acquire() as client:
-            if self._expires and queue in self._expires:
-                with client.pipeline() as pipe:
-                    pipe.lpush(key, dumps(message))
+            # A transaction only where main had one: to expire the queue.
+            with client.pipeline(transaction=expiring) as pipe:
+                pipe.lpush(key, dumps(message))
+                pipe.lpush(wake, 1).ltrim(wake, 0, 0)
+                if expiring:
                     for p in self.priority_steps:
                         pipe.pexpire(self._q_for_pri(queue, p), self._expires[queue])
-                    pipe.execute()
-            else:
-                client.lpush(key, dumps(message))
+                    pipe.pexpire(wake, self._expires[queue])
+                pipe.execute()
 
     def _put_fanout(self, exchange, message, routing_key, **kwargs):
         """Deliver fanout message."""
@@ -1541,11 +2186,88 @@ class Channel(virtual.Channel):
             self._fanout_queues[queue] = (
                 exchange, routing_key.replace('#', '*'),
             )
+        key = self.keyprefix_queue % (exchange,)
+        member = self.sep.join([routing_key or '', pattern or '', queue or ''])
         with self.conn_or_acquire() as client:
-            client.sadd(self.keyprefix_queue % (exchange,),
-                        self.sep.join([routing_key or '',
-                                       pattern or '',
-                                       queue or '']))
+            if queue in self._expires:
+                self._refresh_binding(
+                    keys=[key, self._script_binding_deadlines],
+                    args=[member, exchange, self._binding_ttl(queue)],
+                    client=client)
+            else:
+                with client.pipeline() as pipe:
+                    pipe.sadd(key, member)
+                    # The sweep keeps the table while this set has members.
+                    pipe.sadd(self.keyprefix_binding_permanent % (exchange,),
+                              member)
+                    pipe.execute()
+
+    @cached_property
+    def _refresh_binding(self):
+        return self._create_client().register_script(REFRESH_BINDING)
+
+    @cached_property
+    def _sweep_bindings(self):
+        return self._create_client().register_script(SWEEP_BINDINGS)
+
+    @property
+    def _script_binding_deadlines(self):
+        # The prefixed client prefixes only the first key of an EVALSHA.
+        return self.global_keyprefix + self.keyprefix_binding_deadlines
+
+    def _binding_ttl(self, queue):
+        return max(self._expires[queue] * BINDING_EXPIRES_FACTOR,
+                   MIN_BINDING_TTL)
+
+    def sweep_bindings(self, limit=100):
+        """Delete binding tables that no consumer refreshed in time.
+
+        Returns the number of tables removed from the deadline set.
+        """
+        prefixes = [self.global_keyprefix + keyprefix % ('',) for keyprefix in
+                    (self.keyprefix_queue, self.keyprefix_binding_permanent)]
+        with self.conn_or_acquire() as client:
+            return self._sweep_bindings(
+                keys=[self.keyprefix_binding_deadlines],
+                args=[*prefixes, limit], client=client)
+
+    def maybe_refresh_binding_expiry(self):
+        """Keep the binding tables of consumed, expiring queues alive.
+
+        Also sweeps overdue tables at most every BINDING_SWEEP_INTERVAL
+        seconds, so a channel consuming an expiring queue cleans up after
+        stopped ones. A channel without one runs no script.
+        """
+        queues = [q for q in self._active_queues if q in self._expires]
+        if not queues:
+            return
+        now = monotonic()
+        refresh_every = min(self._binding_ttl(q) for q in queues) / 1000 / 3
+        # Refresh first, so a sweep never deletes this channel's own tables.
+        if now - self._binding_expiry_refreshed_at >= refresh_every:
+            self._refresh_bindings(queues)
+            self._binding_expiry_refreshed_at = now
+        if now - self._bindings_swept_at >= BINDING_SWEEP_INTERVAL:
+            self.sweep_bindings()
+            self._bindings_swept_at = now
+
+    def _refresh_bindings(self, queues):
+        with self.conn_or_acquire() as client:
+            with client.pipeline() as pipe:
+                for queue in queues:
+                    for exchange, routing_key, args in \
+                            self.state.queue_bindings(queue):
+                        # Passing the member re-creates a wiped table.
+                        _, pattern, _ = self.typeof(exchange).prepare_bind(
+                            queue, exchange, routing_key, args)
+                        self._refresh_binding(
+                            keys=[self.keyprefix_queue % (exchange,),
+                                  self._script_binding_deadlines],
+                            args=[self.sep.join(
+                                [routing_key or '', pattern or '', queue]),
+                                exchange, self._binding_ttl(queue)],
+                            client=pipe)
+                pipe.execute()
 
     def _maybe_update_queues_expire(self, client, queue):
         """Update expiration on queue keys.
@@ -1581,14 +2303,14 @@ class Channel(virtual.Channel):
 
     def _delete(self, queue, exchange, routing_key, pattern, *args, **kwargs):
         self.auto_delete_queues.discard(queue)
+        member = self.sep.join([routing_key or '', pattern or '', queue or ''])
         with self.conn_or_acquire(client=kwargs.get('client')) as client:
-            client.srem(self.keyprefix_queue % (exchange,),
-                        self.sep.join([routing_key or '',
-                                       pattern or '',
-                                       queue or '']))
+            client.srem(self.keyprefix_queue % (exchange,), member)
+            client.srem(self.keyprefix_binding_permanent % (exchange,), member)
             with client.pipeline() as pipe:
                 for pri in self.priority_steps:
                     pipe = pipe.delete(self._q_for_pri(queue, pri))
+                pipe.delete(self._wake_key(queue))
                 pipe.execute()
 
     def _has_queue(self, queue, **kwargs):
@@ -1611,18 +2333,26 @@ class Channel(virtual.Channel):
     def _purge(self, queue):
         with self.conn_or_acquire() as client:
             with client.pipeline() as pipe:
+                pipe.delete(self._wake_key(queue))
                 for pri in self.priority_steps:
                     priq = self._q_for_pri(queue, pri)
                     pipe = pipe.llen(priq).delete(priq)
                 sizes = pipe.execute()
-                return sum(sizes[::2])
+                return sum(sizes[1::2])
 
     def close(self):
+        # The drain and the fanout cleanup need the server.  If it is gone,
+        # skip them and still close: a channel left open is closed again
+        # later, possibly after Connection.collect() detached the transport
+        # it needs (celery/celery#11054).
         self._closing = True
-        if self._in_poll:
+        forked = self._owner_pid != os.getpid()
+
+        # Only the owning process may consume the pending BRPOP response.
+        if self._in_poll and not forked:
             try:
                 self._brpop_read()
-            except Empty:
+            except (Empty,) + self.connection_errors:
                 pass
         if not self.closed:
             # remove from channel poller.
@@ -1630,10 +2360,13 @@ class Channel(virtual.Channel):
 
             # delete fanout bindings
             client = self.__dict__.get('client')  # only if property cached
-            if client is not None:
-                for queue in self._fanout_queues:
-                    if queue in self.auto_delete_queues:
-                        self.queue_delete(queue, client=client)
+            if client is not None and not forked:
+                try:
+                    for queue in self._fanout_queues:
+                        if queue in self.auto_delete_queues:
+                            self.queue_delete(queue, client=client)
+                except self.connection_errors:
+                    pass
             self._disconnect_pools()
             self._close_clients()
         super().close()
@@ -1762,8 +2495,8 @@ class Channel(virtual.Channel):
 
         if asynchronous:
             class Connection(connection_cls):
-                def disconnect(self, *args):
-                    super().disconnect(*args)
+                def disconnect(self, *args, **kwargs):
+                    super().disconnect(*args, **kwargs)
                     # We remove the connection from the poller
                     # only if it has been added properly.
                     if channel._registered:
@@ -1908,8 +2641,10 @@ class Transport(virtual.Transport):
         cycle_poll_start = cycle.on_poll_start
         add_reader = loop.add_reader
         on_readable = self.on_readable
+        cycle._unregister_from_poll = loop.remove_reader
 
         def _on_disconnect(connection):
+            cycle._discard_paused_connection(connection)
             # redis-py clears connection._sock before calling us. Use existing
             # registrations, without evaluating cached client/subclient properties.
             disconnected = set()
@@ -1935,7 +2670,8 @@ class Transport(virtual.Transport):
         # an extra entry in hub.timer._queue; they all fire against the
         # same cycle and can crash the event loop during reconnect.
         for attr in ('_restore_messages_tref', '_subclient_health_tref',
-                     '_reauth_tref'):
+                     '_brpop_health_tref', '_reauth_tref',
+                     '_binding_expiry_tref'):
             old_tref = getattr(cycle, attr, None)
             if old_tref is not None:
                 old_tref.cancel()
@@ -1956,6 +2692,10 @@ class Transport(virtual.Transport):
             health_check_interval,
             cycle.maybe_check_subclient_health
         )
+        cycle._brpop_health_tref = loop.call_repeatedly(
+            health_check_interval,
+            cycle.maybe_check_brpop_health
+        )
         reauth_check_interval = connection.client.transport_options.get(
             'reauth_check_interval',
             DEFAULT_REAUTH_CHECK_INTERVAL
@@ -1963,6 +2703,9 @@ class Transport(virtual.Transport):
         cycle._reauth_tref = loop.call_repeatedly(
             reauth_check_interval,
             cycle.maybe_reauth
+        )
+        cycle._binding_expiry_tref = loop.call_repeatedly(
+            1, cycle.maybe_refresh_binding_expiry
         )
 
     def on_readable(self, fileno):

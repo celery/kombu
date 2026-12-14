@@ -5,6 +5,90 @@
 ================
 
 
+.. _version-5.7.0:
+
+5.7.0
+========
+:release-date: 03 November, 2026
+:release-by: Asif Saif Uddin
+
+
+What's Changed
+~~~~~~~~~~~~~~
+- fix(redis): keep an unacked message when its restore hits a connection error (#2767).
+- fix(sqs): avoid KeyError when a receive completes after basic_cancel (#2772).
+- fix(redis): pause pending BRPOP polling while QoS is full (#2776).
+- fix(asynchronous): close the HTTP client with the hub, and not reuse it after Hub.reset() (#2782).
+- fix(sqs): delete a message rejected without requeue (#2784).
+- fix(sqlalchemy): raise when a published message cannot be stored (#2793).
+- Update tzdata version constraint for Windows platform (#2808).
+- fix(common): publish(retry=True) fails after a reconnect with a named exchange (#2797).
+- Update amqp version to 5.4.2 (#2810).
+- fix(sqlalchemy): raise when a purge cannot be committed (#2811).
+
+
+
+.. _version-5.7.0rc1:
+
+5.7.0rc1
+========
+:release-date: 18 October, 2026
+:release-by: Asif Saif Uddin
+
+
+What's Changed
+~~~~~~~~~~~~~~
+
+Redis
+-----
+
+- Forward ``disconnect()`` keyword arguments and discard closed idle
+  ``BRPOP`` connections (#2761)
+- Discard ``BRPOP`` connections whose replies are overdue (#2757)
+- Expire binding tables for expiring queues (#2732)
+
+SQLAlchemy
+----------
+
+- Use ``BIGINT`` IDs on MSSQL to prevent sequence overflow (#2728)
+- Count only pending messages when purging a queue (#2733)
+
+Fixes
+-----
+
+- Fix binary emergency state dumps (#2659)
+- Handle missing Pyro4 in ``driver_version`` and skip tests when Pyro4
+  is not installed (#2725)
+
+Packaging
+---------
+
+- Add ``py.typed`` marker for PEP 561 compliance (#2677)
+- Update the minimum ``amqp`` requirement to ``5.4.1`` (#2734)
+
+Documentation
+-------------
+
+- Fix reStructuredText markup for starred arguments and the SQS link (#2749)
+- Simplify line continuation in the py-amqp documentation (#2731)
+
+Dependencies
+------------
+
+- Update ``azure-identity`` to 1.26.0 (#2722)
+- Update ``azure-storage-queue`` to 12.18.0 (#2726)
+- Update ``azure-servicebus`` to 7.15.0 (#2751)
+- Update ``boto3`` minimum requirement to 1.43.112 (#2752, #2764)
+- Update ``google-cloud-monitoring`` to 2.32.0 (#2729)
+- Update ``google-cloud-pubsub`` to 2.42.0 (#2730)
+- Update ``protobuf`` to 7.36.2 (#2702)
+- Update ``pytest-rerunfailures`` to 16.7 (#2758)
+- Update ``tox`` to 4.64.9 (#2727, #2735)
+- Update GitHub CodeQL Action to 4.38.3 (#2750)
+- Update pre-commit hooks (#2721)
+
+
+
 .. _version-5.7.0b1:
 
 5.7.0b1

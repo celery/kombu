@@ -44,7 +44,11 @@ def fmatch_best(needle: str, haystack: Iterable[str], min_ratio: float = 0.6) ->
 
 def version_string_as_tuple(s: str) -> version_info_t:
     """Convert version string to version info tuple."""
-    v = _unpack_version(*s.split('.'))
+    # Build metadata after '+' does not affect the version (SemVer), and
+    # its dots would add extra parts, e.g. RabbitMQ '4.0.0+beta.2.6.g65c3daf'.
+    s = s.partition('+')[0]
+    # Keep anything past the fifth part in the serial instead of failing.
+    v = _unpack_version(*s.split('.', 4))
     # X.Y.3a1 -> (X, Y, 3, 'a1')
     if isinstance(v.micro, str):
         v = version_info_t(v.major, v.minor, *_splitmicro(*v[2:]))
