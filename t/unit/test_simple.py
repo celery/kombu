@@ -50,6 +50,29 @@ class SimpleBase:
         with pytest.raises(q.Empty):
             q.get(block=False)
 
+    @pytest.mark.parametrize('get_nowait', [
+        lambda q: q.get_nowait(),
+        lambda q: q.get(block=False),
+    ])
+    def test_get_nowait_returns_buffered_message(self, get_nowait):
+        # A message delivered into the buffer by another queue draining
+        # events on the same connection must not be hidden from get_nowait.
+        a = self.Queue('test_buffered_a', no_ack=True)
+        b = self.Queue('test_buffered_b', no_ack=True)
+        for q in (a, b):  # make both queues start consuming
+            with pytest.raises(q.Empty):
+                q.get(timeout=0.1)
+
+        b.put({'hello': 'buffered'})
+        with pytest.raises(a.Empty):
+            a.get(timeout=1)  # draining for "a" delivers b's message to b
+        assert len(b.buffer) == 1
+
+        assert get_nowait(b).payload == {'hello': 'buffered'}
+        assert not b.buffer
+        with pytest.raises(b.Empty):
+            get_nowait(b)
+
     def test_get_nowait_accept(self):
         q = self.Queue('test_accept', serializer='pickle', accept=['json'])
         q.put({'hello': 'SimpleSync'})
