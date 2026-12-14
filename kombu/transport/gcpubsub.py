@@ -586,16 +586,57 @@ class Channel(virtual.Channel):
         if multiple:
             raise NotImplementedError('multiple acks not implemented')
 
-        delivery_info = self.qos.get(delivery_tag).delivery_info
-        pubsub_message = delivery_info['gcpubsub_message']
+        self._settle(self.qos.get(delivery_tag))
+        super().basic_ack(delivery_tag)
+
+    def basic_reject(self, delivery_tag, requeue=False):
+        """Reject one message.
+
+        Pub/Sub delivers a message again once its lease ends, so a message
+        rejected without requeue is acked. A requeued message is handed
+        back to Pub/Sub by :meth:`_restore`.
+        """
+        if not requeue:
+            try:
+                message = self.qos.get(delivery_tag)
+            except KeyError:
+                return super().basic_reject(delivery_tag, requeue=requeue)
+            if 'gcpubsub_message' in message.delivery_info:
+                self._settle(message)
+        super().basic_reject(delivery_tag, requeue=requeue)
+
+    def _restore(self, message):
+        """Hand an unacked message back to Pub/Sub for redelivery."""
+        if ('gcpubsub_message' not in message.delivery_info or
+                self._is_auto_ack(message.properties)):
+            # acked when pulled, so Pub/Sub will not deliver it again.
+            return super()._restore(message)
+        self._settle(message, nack=True)
+
+    def _settle(self, message, nack=False):
+        """Ack or nack a message, and stop extending its ack deadline.
+
+        A nacked message is redelivered by Pub/Sub right away.
+        """
+        pubsub_message = message.delivery_info['gcpubsub_message']
         ack_id = pubsub_message['ack_id']
         queue = pubsub_message['queue']
-        logger.debug('ack message. queue: %s ack_id: %s', queue, ack_id)
         subscription_path = pubsub_message['subscription_path']
-        self._do_ack([ack_id], subscription_path)
+        if nack:
+            logger.debug('nack message. queue: %s ack_id: %s', queue, ack_id)
+            self.subscriber.modify_ack_deadline(
+                request={
+                    "subscription": subscription_path,
+                    "ack_ids": [ack_id],
+                    "ack_deadline_seconds": 0,
+                },
+                retry=Retry(deadline=self.retry_timeout_seconds),
+            )
+        else:
+            logger.debug('ack message. queue: %s ack_id: %s', queue, ack_id)
+            self._do_ack([ack_id], subscription_path)
         qdesc = self._queue_cache[queue]
         qdesc.unacked_ids.remove(ack_id)
-        super().basic_ack(delivery_tag)
 
     def _do_ack(self, ack_ids: list[str], subscription_path: str):
         self.subscriber.acknowledge(
