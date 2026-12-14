@@ -110,7 +110,11 @@ class AsyncSQSConnection(AsyncAWSQueryConnection):
 
         service_model = self.sqs_connection.meta.service_model
         protocol = service_model.protocol
-        all_params = {**(params or {}), **protocol_params.get(protocol, {})}
+        all_params = self._build_make_request_params(
+            params=params,
+            protocol_params=protocol_params,
+            protocol=protocol
+        )
 
         if protocol == 'query':
             request = self._create_query_request(
@@ -127,7 +131,34 @@ class AsyncSQSConnection(AsyncAWSQueryConnection):
         signer.sign(operation_name, request, signing_type=signing_type)
         prepared_request = request.prepare()
 
+        # A long poll legitimately holds the request for WaitTimeSeconds, so
+        # the HTTP deadline has to outlast it or empty polls get cut off and
+        # messages returned near the end are lost until visibility expires.
+        wait_time = (params or {}).get('WaitTimeSeconds')
+        if wait_time:
+            return self._mexe(
+                prepared_request, callback=callback,
+                timeout=max(20.0, float(wait_time) + 10.0),
+            )
         return self._mexe(prepared_request, callback=callback)
+
+    @staticmethod
+    def _build_make_request_params(
+        params: dict | None,
+        protocol_params: dict | None,
+        protocol: str | None,
+    ) -> dict:
+        """Build the parameters for the make_request call.
+
+        This method safely builds the request parameters, and correctly handles when parameters are not set.
+
+        :param params: The original request parameters.
+        :param protocol_params: The protocol-specific request parameters.
+        :param protocol: The protocol being used for the request.
+        :return: The combined request parameters.
+        """
+        safe_proto_params = protocol_params or {}
+        return {**(params or {}), **safe_proto_params.get(protocol, {})}
 
     def create_queue(self, queue_name,
                      visibility_timeout=None, callback=None):
@@ -289,6 +320,15 @@ class AsyncSQSConnection(AsyncAWSQueryConnection):
     lookup = get_queue
 
     def _on_queue_ready(self, name, queues):
+        if isinstance(queues, dict):
+            # _on_list_ready() hands us the parsed ListQueues response
+            # ({"QueueUrls": [...]}), not the list of AsyncQueue objects
+            # the markers promise; turn the URLs into queues first.
+            # A timeout/5xx response arrives as [] and stays None.
+            queues = [
+                AsyncQueue(self, url)
+                for url in queues.get("QueueUrls", [])
+            ]
         return next(
             (q for q in queues if q.url.endswith(name)), None,
         )
@@ -319,7 +359,7 @@ class AsyncSQSConnection(AsyncAWSQueryConnection):
 def _query_object_encode(items):
     params = {}
     _query_object_encode_part(params, '', items)
-    return {k: v for k, v in params.items()}
+    return {**params}
 
 
 def _query_object_encode_part(params, prefix, part):

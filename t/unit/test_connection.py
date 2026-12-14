@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pickle
 import socket
+import threading
+import time
 from copy import copy, deepcopy
 from unittest.mock import Mock, patch
 
@@ -132,6 +134,94 @@ class test_connection_utils:
         conn = Connection(self.pg_url)
         assert conn.as_uri() == self.pg_nopass
         assert conn.as_uri(include_password=True) == self.pg_url
+
+
+class test_Connection_transport_scheme:
+    """A transport name derived from a URL must not be an import path.
+
+    resolve_transport() passes any name containing '.' or ':' straight to
+    symbol_by_name(), which imports it from sys.path.  No transport alias
+    contains either character, so both are rejected for URL-derived names.
+    """
+
+    def test_dotted_url_scheme_rejected(self):
+        with pytest.raises(ValueError, match='Invalid transport scheme'):
+            Connection('some.evil.module://localhost')
+
+    def test_dotted_scheme_via_uri_prefix_rejected(self):
+        with pytest.raises(ValueError, match='Invalid transport scheme'):
+            Connection('some.evil.module+amqp://localhost')
+
+    def test_colon_scheme_via_uri_prefix_rejected(self):
+        # the `prefix+scheme://` split is raw text, not a scheme parse, so
+        # a ':' survives it and symbol_by_name() would read it as
+        # `module:attribute`.
+        with pytest.raises(ValueError, match='Invalid transport scheme'):
+            Connection('baitmod:x+amqp://localhost')
+
+    def test_dotted_alternate_rejected_at_construction(self):
+        # only alt[0] goes through the checks in __init__; the rest reach
+        # transport_cls through switch() on the first failover.
+        with pytest.raises(ValueError, match='Invalid transport scheme'):
+            Connection('amqp://h1;a.b://h2')
+
+    def test_dotted_alternate_in_list_rejected(self):
+        with pytest.raises(ValueError, match='Invalid transport scheme'):
+            Connection(['amqp://h1', 'a.b://h2'])
+
+    def test_dotted_alternate_in_alternates_rejected(self):
+        with pytest.raises(ValueError, match='Invalid transport scheme'):
+            Connection('amqp://h1', alternates=['a.b://h2'])
+
+    def test_dotted_scheme_via_switch_rejected(self):
+        conn = Connection('amqp://h1')
+        with pytest.raises(ValueError, match='Invalid transport scheme'):
+            conn.switch('a.b://h2')
+
+    def test_no_alias_is_rejected_by_the_check(self):
+        # the check can only be this strict because no legitimate scheme
+        # looks like an import path.
+        from kombu.connection import _check_url_transport
+        from kombu.transport import TRANSPORT_ALIASES
+        for alias in TRANSPORT_ALIASES:
+            assert _check_url_transport(alias) == alias
+
+    def test_check_rejects_dot_and_colon(self):
+        from kombu.connection import _check_url_transport
+        for name in ('a.b', 'a:b', 'a.b:c'):
+            with pytest.raises(ValueError, match='Invalid transport scheme'):
+                _check_url_transport(name)
+
+    def test_alias_scheme_not_rejected(self):
+        assert Connection('memory://').transport_cls == 'memory'
+
+    def test_uri_prefix_alias_not_rejected(self):
+        # documented `prefix+scheme://` form with a non-dotted prefix
+        assert Connection('sqla+mysql://localhost').uri_prefix == 'sqla'
+
+    def test_alias_alternate_not_rejected(self):
+        conn = Connection('memory://h1;memory://h2')
+        assert conn.alt == ['memory://h1', 'memory://h2']
+
+    def test_hostname_alternate_not_rejected(self):
+        # an alternate without a scheme is a bare hostname, and dots in a
+        # hostname are not a transport name.
+        conn = Connection('amqp://h1;h2.example.com')
+        assert conn.alt == ['amqp://h1', 'h2.example.com']
+
+    def test_switch_to_alias_scheme_not_rejected(self):
+        conn = Connection('memory://h1')
+        conn.switch('redis://h2')
+        assert conn.transport_cls == 'redis'
+        assert conn.hostname == 'h2'
+
+    def test_dotted_transport_keyword_not_rejected(self):
+        # the documented way to use a custom transport class is the
+        # `transport` keyword argument, which must keep working.
+        from kombu.transport.memory import Transport as MemoryTransport
+        conn = Connection(
+            'memory://', transport='kombu.transport.memory:Transport')
+        assert isinstance(conn.transport, MemoryTransport)
 
 
 class test_Connection:
@@ -297,6 +387,23 @@ class test_Connection:
             assert cb(KeyError(), intervals, 0) == 0
             errback.assert_called()
 
+    def test_ensure_connection_switches_host_even_if_errback_raises(self):
+        """Verify host is switched even when errback raises an exception."""
+        c = Connection('amqp://A;amqp://B')
+
+        with patch('kombu.connection.retry_over_time') as rot:
+            errback = Mock(side_effect=TimeoutError('stop'))
+            c.ensure_connection(errback=errback)
+            rot.assert_called()
+
+            args = rot.call_args[0]
+            cb = args[4]
+
+            with patch.object(c, 'maybe_switch_next') as switch_mock:
+                with pytest.raises(TimeoutError):
+                    cb(KeyError(), iter([1, 2]), 0)
+                switch_mock.assert_called_once()
+
     def test_supports_heartbeats(self):
         c = Connection(transport=Mock)
         c.transport.implements.heartbeats = False
@@ -441,6 +548,34 @@ class test_Connection:
             c.default_channel
             cf_mock.assert_called_once_with()
 
+    def test_default_channel_created_once_under_concurrency(self):
+        # Tests GH issue: #2869
+        # Concurrent first access to default_channel must create
+        # exactly one channel; the second caller reuses it instead
+        # of creating (and orphaning) a second one.
+        conn = Connection('memory://')
+        created = []
+        orig_channel = Connection.channel
+
+        def counting_channel(self):
+            # Widen the race window so both threads are inside
+            # channel() before either one assigns _default_channel.
+            time.sleep(0.2)
+            chan = orig_channel(self)
+            created.append(chan)
+            return chan
+
+        with patch.object(Connection, 'channel', counting_channel):
+            threads = [
+                threading.Thread(target=lambda: conn.default_channel)
+                for _ in range(2)
+            ]
+            [t.start() for t in threads]
+            [t.join() for t in threads]
+
+        assert len(created) == 1
+        assert conn.default_channel is created[0]
+
     def test_close_when_default_channel_close_raises(self):
 
         class Conn(Connection):
@@ -463,6 +598,17 @@ class test_Connection:
 
         defchan.close.assert_called_with()
         assert conn._default_channel is None
+
+    def test_revive_when_default_channel_is_same_channel(self):
+        # revive() with the current default channel must be a no-op:
+        # it used to drop the reference without closing the channel,
+        # so the next access opened a second channel and orphaned
+        # the first one (see #2873 review by MehrazRumman).
+        conn = self.conn
+        defchan = conn.default_channel
+        conn.revive(defchan)
+
+        assert conn._default_channel is defchan
 
     def test_ensure_connection(self):
         assert self.conn.ensure_connection()
@@ -497,6 +643,39 @@ class test_Connection:
         with pytest.raises(OperationalError):
             ensured()
 
+    def test_ensure_switches_host_on_conn_error(self):
+        """Verify ensure() calls maybe_switch_next on connection errors.
+
+        When a connection error occurs (e.g. PRECONDITION_FAILED for a
+        missing stream queue replica), ensure() should cycle to the next
+        host before retrying.
+        """
+        class _ConnectionError(Exception):
+            pass
+
+        tries = 0
+
+        def publish():
+            nonlocal tries
+            tries += 1
+            if tries <= 1:
+                raise _ConnectionError('PRECONDITION_FAILED')
+            return 'ok'
+
+        c = Connection('amqp://A;amqp://B', transport=Transport)
+        c.get_transport_cls().connection_errors = (_ConnectionError,)
+        c.get_transport_cls().channel_errors = ()
+
+        with patch.object(c, 'maybe_switch_next') as switch_mock, \
+                patch.object(c, '_ensure_connection'), \
+                patch.object(c, 'collect'):
+            c._default_channel = Mock()
+            obj = Mock()
+            ensured = c.ensure(obj, publish, max_retries=3)
+            ensured()
+
+            switch_mock.assert_called_once()
+
     def test_ensure_retry_errors_is_limited_by_max_retries(self):
         class _MessageNacked(Exception):
             pass
@@ -519,6 +698,28 @@ class test_Connection:
         )
 
         assert ensured() == 'ACK'
+
+    def test_ensure_channel_errors_stop_at_max_retries(self):
+        class _ChannelError(Exception):
+            pass
+
+        class _Transport(Transport):
+            recoverable_channel_errors = (_ChannelError,)
+            recoverable_connection_errors = ()
+
+        tries = 0
+
+        def publish():
+            nonlocal tries
+            tries += 1
+            raise _ChannelError('closed')
+
+        conn = Connection(port=5672, transport=_Transport)
+        ensured = conn.ensure(conn, publish, max_retries=3)
+        with pytest.raises(OperationalError):
+            ensured()
+        # Same budget as connection errors: 1 try plus max_retries.
+        assert tries == 4
 
     def test_autoretry(self):
         myfun = Mock()
@@ -787,6 +988,208 @@ class test_Connection:
                 conn.default_channel
 
         callback.assert_called()
+
+
+class test_Connection_autoretry:
+
+    @pytest.fixture
+    def conn(self):
+        with Connection('memory://', transport_options={
+            'interval_start': 0, 'interval_step': 0, 'interval_max': 0,
+        }) as conn:
+            yield conn
+
+    @pytest.fixture
+    def fail_connections(self, conn, monkeypatch):
+        def fail(count):
+            attempts = []
+            establish = conn._establish_connection
+            error = conn.recoverable_connection_errors[0]('unavailable')
+
+            def connect():
+                attempts.append(None)
+                if len(attempts) <= count:
+                    raise error
+                return establish()
+
+            monkeypatch.setattr(conn, '_establish_connection', connect)
+            return attempts, error
+        return fail
+
+    @pytest.mark.parametrize('max_retries', [0, 2])
+    def test_initial_connection_retry_limit(self, conn, fail_connections,
+                                            max_retries):
+        attempts, error = fail_connections(3)
+        calls = []
+
+        def operation(channel):
+            calls.append(channel)
+
+        retry = conn.autoretry(operation, max_retries=max_retries)
+        with pytest.raises(OperationalError) as exc_info:
+            retry()
+        assert exc_info.value.__cause__ is error
+        assert len(attempts) == max_retries + 1
+        assert calls == []
+
+    def test_initial_connection_errback_intervals(self, conn, fail_connections,
+                                                  monkeypatch):
+        attempts, error = fail_connections(3)
+        errors = []
+        monkeypatch.setattr('kombu.utils.functional.sleep', lambda _: None)
+
+        retry = conn.autoretry(
+            lambda channel: 'done', max_retries=3,
+            errback=lambda exc, interval: errors.append((exc, interval)),
+            interval_start=1, interval_step=2, interval_max=4,
+        )
+        result, channel = retry()
+        assert result == 'done'
+        assert channel is conn.default_channel
+        assert len(attempts) == 4
+        assert errors == [(error, 1), (error, 3), (error, 4)]
+
+    def test_initial_connection_inherits_transport_options(self, conn,
+                                                           fail_connections):
+        attempts, error = fail_connections(2)
+        errors, callbacks = [], []
+        conn.transport_options.update(
+            max_retries=1,
+            errback=lambda exc, interval: errors.append((exc, interval)),
+            callback=lambda: callbacks.append('tick'),
+        )
+        original_options = conn.transport_options.copy()
+        with pytest.raises(OperationalError):
+            conn.autoretry(lambda channel: 'done')()
+        assert len(attempts) == 2
+        assert errors == [(error, 0)]
+        assert callbacks == ['tick']
+        assert conn.transport_options == original_options
+
+    def test_initial_connection_overrides_transport_options(self, conn,
+                                                            fail_connections):
+        attempts, error = fail_connections(2)
+        errors, transport_errors = [], []
+        conn.transport_options.update(
+            max_retries=0, interval_start=10, interval_step=10,
+            interval_max=10,
+            errback=lambda *args: transport_errors.append(args),
+        )
+        original_options = conn.transport_options.copy()
+        result, channel = conn.autoretry(
+            lambda channel: 'done', max_retries=None,
+            interval_start=0, interval_step=0, interval_max=0,
+            errback=lambda exc, interval: errors.append((exc, interval)),
+        )()
+        assert result == 'done'
+        assert channel is conn.default_channel
+        assert len(attempts) == 3
+        assert errors == [(error, 0), (error, 0)]
+        assert transport_errors == []
+        assert conn.transport_options == original_options
+
+    def test_initial_connection_explicit_no_errback(self, conn,
+                                                    fail_connections):
+        attempts, _ = fail_connections(1)
+        errors = []
+        conn.transport_options['errback'] = lambda *args: errors.append(args)
+        result, _ = conn.autoretry(lambda channel: 'done', errback=None)()
+        assert result == 'done'
+        assert len(attempts) == 2
+        assert errors == []
+
+    @pytest.mark.parametrize('total_timeout, expected_attempts', [(None, 1), (5, 3)])
+    def test_initial_connection_preserves_timeout(self, conn, fail_connections,
+                                                  monkeypatch, total_timeout,
+                                                  expected_attempts):
+        clock = [0]
+        conn.connect_timeout = 1
+        if total_timeout is not None:
+            conn.transport_options['connect_retries_timeout'] = total_timeout
+        attempts, _ = fail_connections(4)
+        establish = conn._establish_connection
+
+        def connect():
+            clock[0] += 2
+            return establish()
+
+        monkeypatch.setattr(conn, '_establish_connection', connect)
+        monkeypatch.setattr('kombu.utils.functional.time', lambda: clock[0])
+        with pytest.raises(OperationalError):
+            conn.autoretry(lambda channel: 'done', max_retries=10)()
+        assert len(attempts) == expected_attempts
+
+    @pytest.mark.parametrize('existing_default', [False, True])
+    def test_existing_channel(self, conn, fail_connections, existing_default):
+        if existing_default:
+            expected = conn.default_channel
+            options = {}
+        else:
+            expected = object()
+            options = {'channel': expected}
+        attempts, _ = fail_connections(1)
+        result, channel = conn.autoretry(
+            lambda channel: channel, max_retries=0, **options,
+        )()
+        assert result is expected
+        assert channel is expected
+        assert attempts == []
+
+    def test_operation_recovery(self, conn):
+        channels, revived, errors = [], [], []
+        error = conn.recoverable_connection_errors[0]('connection lost')
+
+        def operation(channel):
+            channels.append(channel)
+            if len(channels) == 1:
+                raise error
+            return 'done'
+
+        result, channel = conn.autoretry(
+            operation, max_retries=1, on_revive=revived.append,
+            errback=lambda exc, interval: errors.append((exc, interval)),
+        )()
+        assert result == 'done'
+        assert len(channels) == 2
+        assert channels[0] is not channels[1]
+        assert channel is channels[1]
+        assert revived == [channel]
+        assert errors == [(error, 0)]
+
+
+class test_Connection_callable_password:
+
+    def test_connection_preserves_callable_password(self):
+        """Callable password is stored without coercion."""
+        password_func = Mock(return_value='secret')
+        conn = Connection(port=5672, transport=Transport,
+                          password=password_func)
+        assert conn.password is password_func
+
+    def test_clone_preserves_callable_password(self):
+        """Cloned connection preserves callable password."""
+        password_func = Mock(return_value='secret')
+        conn = Connection(port=5672, transport=Transport,
+                          password=password_func)
+        cloned = conn.clone()
+        assert cloned.password is password_func
+
+    def test_as_uri_with_callable_password(self):
+        """as_uri() resolves callable password without crashing."""
+        password_func = Mock(return_value='secret_token')
+        conn = Connection(
+            'amqp://user@localhost:5672//',
+            password=password_func,
+            transport=Transport,
+        )
+        # Without include_password, password is masked and callable NOT invoked
+        uri = conn.as_uri()
+        assert '**' in uri
+        password_func.assert_not_called()
+        # With include_password, the resolved password appears
+        uri_with_pass = conn.as_uri(include_password=True)
+        assert 'secret_token' in uri_with_pass
+        password_func.assert_called_once()
 
 
 class test_Connection_with_transport_options:

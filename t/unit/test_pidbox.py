@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import multiprocessing
 import socket
 import warnings
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -97,6 +98,56 @@ class test_Mailbox:
         de.side_effect = socket.timeout
         mailbox._collect(ticket, limit=1, channel=channel)
 
+    def test_reply__collect_ignores_other_tickets_towards_limit(self):
+        mailbox = pidbox.Mailbox('test_reply__collect_late')(self.connection)
+        exchange = mailbox.reply_exchange.name
+        channel = self.connection.channel()
+        mailbox.reply_queue(channel).declare()
+
+        old_ticket = uuid()
+        current_ticket = uuid()
+
+        # A late reply from an earlier call is in the queue
+        mailbox._publish_reply({'old': 'reply'}, exchange, mailbox.oid, old_ticket)
+        # The expected reply for the current call arrives
+        mailbox._publish_reply({'current': 'reply'}, exchange, mailbox.oid, current_ticket)
+
+        reply = mailbox._collect(current_ticket, limit=1, channel=channel)
+        assert reply == [{'current': 'reply'}]
+        assert list(mailbox.unclaimed[old_ticket]) == [{'old': 'reply'}]
+
+    def test_reply__collect_stops_at_the_limit(self):
+        mailbox = pidbox.Mailbox('test_reply__collect_stops')(self.connection)
+        exchange = mailbox.reply_exchange.name
+        channel = self.connection.channel()
+        mailbox.reply_queue(channel).declare()
+        ticket = uuid()
+        mailbox._publish_reply({'old': 'reply'}, exchange, mailbox.oid, uuid())
+        mailbox._publish_reply({'current': 'reply'}, exchange, mailbox.oid, ticket)
+
+        drain_events = self.connection.drain_events
+        with patch.object(self.connection, 'drain_events',
+                          side_effect=drain_events) as drained:
+            reply = mailbox._collect(ticket, limit=1, channel=channel)
+
+        assert reply == [{'current': 'reply'}]
+        # one read per message, and none after the limit is reached
+        assert drained.call_count == 2
+
+    def test_reply__collect_without_limit_reads_until_timeout(self):
+        mailbox = pidbox.Mailbox('test_reply__collect_nolimit')(self.connection)
+        exchange = mailbox.reply_exchange.name
+        channel = self.connection.channel()
+        mailbox.reply_queue(channel).declare()
+        ticket = uuid()
+        mailbox._publish_reply({'first': 'reply'}, exchange, mailbox.oid, ticket)
+        mailbox._publish_reply({'old': 'reply'}, exchange, mailbox.oid, uuid())
+        mailbox._publish_reply({'second': 'reply'}, exchange, mailbox.oid, ticket)
+
+        reply = mailbox._collect(ticket, timeout=0.1, channel=channel)
+
+        assert reply == [{'first': 'reply'}, {'second': 'reply'}]
+
     def test_reply__collect_uses_default_channel(self):
         class ConsumerCalled(Exception):
             pass
@@ -166,6 +217,34 @@ class test_Mailbox:
         consumer2 = self.node.Consumer(channel=chan2, no_ack=False)
         assert consumer2.channel is chan2
         assert not consumer2.no_ack
+
+    def test_Node_consumer_resource_locked_raises_inconsistency(self):
+        base_channel_error = self.connection.channel_errors[0]
+
+        class ResourceLockedChannelError(base_channel_error):
+            code = 405
+
+            def __str__(self):
+                return (
+                    "RESOURCE_LOCKED - cannot obtain exclusive access to "
+                    "locked queue 'pidbox': already using this queue"
+                )
+
+        with patch('kombu.pidbox.Consumer') as MockConsumer:
+            MockConsumer.side_effect = ResourceLockedChannelError()
+            with pytest.raises(InconsistencyError, match='already using'):
+                self.node.Consumer()
+
+    def test_Node_consumer_other_channel_error_propagates(self):
+        base_channel_error = self.connection.channel_errors[0]
+
+        class AccessRefusedError(base_channel_error):
+            code = 403
+
+        with patch('kombu.pidbox.Consumer') as MockConsumer:
+            MockConsumer.side_effect = AccessRefusedError()
+            with pytest.raises(AccessRefusedError):
+                self.node.Consumer()
 
     def test_Node_consumer_multiple_listeners(self):
         warnings.resetwarnings()
@@ -342,6 +421,14 @@ class test_Mailbox:
         if m:
             return m.payload
 
+    def test_mailbox_defaults_to_exclusive(self):
+        mbox = pidbox.Mailbox('flagbox_default')(self.connection)
+
+        for q in (mbox.get_queue('worker1'), mbox.get_reply_queue()):
+            assert q.exclusive is True
+            assert q.durable is False
+            assert q.auto_delete is True
+
     def test_mailbox_queue_exclusive(self):
         mbox = pidbox.Mailbox(
             'flagbox_ex',
@@ -396,7 +483,8 @@ class test_PidboxOid:
     def test_subprocess_oid(self):
         """Tests that subprocess will not share oid with parent process."""
         oid = GLOBAL_PIDBOX.oid
-        with ProcessPoolExecutor() as e:
+        mp_context = multiprocessing.get_context('forkserver')
+        with ProcessPoolExecutor(mp_context=mp_context) as e:
             res = e.submit(getoid)
             subprocess_oid = res.result()
         assert subprocess_oid != oid

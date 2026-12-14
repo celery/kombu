@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import socket
 import sys
+import threading
 from contextlib import contextmanager
 from itertools import count, cycle
 from operator import itemgetter
@@ -58,6 +59,32 @@ failover_strategies = {
 
 _log_connection = os.environ.get('KOMBU_LOG_CONNECTION', False)
 _log_channel = os.environ.get('KOMBU_LOG_CHANNEL', False)
+
+
+def _check_url_transport(name: str) -> str:
+    """Validate a transport name that was derived from a URL.
+
+    :func:`~kombu.transport.resolve_transport` hands any name containing
+    ``.`` or ``:`` straight to
+    :func:`~kombu.utils.imports.symbol_by_name`, which imports it as a
+    module from ``sys.path``.  A transport name taken from an untrusted
+    URL must therefore never contain either character, or the URL alone
+    decides which module gets imported (Issue #2641).
+
+    No entry in :data:`~kombu.transport.TRANSPORT_ALIASES` contains ``.``
+    or ``:``, so this can never reject a legitimate scheme.  Dotted and
+    colon-separated import paths remain available through the explicit
+    ``transport`` keyword argument, which is not URL-derived.
+
+    Returns the name unchanged so it can be used inline.
+
+    Raises
+    ------
+        ValueError: if the name is an import path rather than a scheme.
+    """
+    if '.' in name or ':' in name:
+        raise ValueError(f'Invalid transport scheme: {name!r}')
+    return name
 
 
 class Connection:
@@ -126,6 +153,21 @@ class Connection:
         keyword argument at the same time.
     :keyword userid: Default user name if not provided in the URL.
     :keyword password: Default password if not provided in the URL.
+        Can be a string or a callable returning a string.
+        If a callable is provided, it will be invoked on each
+        connection/reconnection attempt, enabling credential refresh
+        (e.g., for expiring tokens).
+        Note: during connection establishment, callable passwords are
+        currently resolved by the ``pyamqp`` transport only. Other
+        transports (e.g. ``librabbitmq``) will not invoke the callable.
+        Additionally, :meth:`as_uri` will invoke the callable when
+        ``include_password=True``.
+        Callable passwords are only supported via programmatic
+        configuration, not via URL-based configuration.
+        The callable must be thread-safe if used in a multi-threaded
+        context, and picklable if using the ``spawn`` start method.
+
+        .. versionadded:: 5.7
     :keyword virtual_host: Default virtual host if not provided in the URL.
     :keyword port: Default port if not provided in the URL.
     """
@@ -196,9 +238,14 @@ class Connection:
                 # e.g. sqla+mysql://root:masterkey@localhost/
                 params['transport'], params['hostname'] = \
                     hostname.split('+', 1)
+                # not a scheme parse: this is raw text off the URL, so it
+                # must be checked for ':' as well as '.'
+                _check_url_transport(params['transport'])
                 self.uri_prefix = params['transport']
             elif '://' in hostname:
-                transport = transport or urlparse(hostname).scheme
+                if not transport:
+                    transport = _check_url_transport(
+                        urlparse(hostname).scheme)
                 if not get_transport_cls(transport).can_parse_url:
                     # we must parse the URL
                     url_params = parse_url(hostname)
@@ -212,6 +259,12 @@ class Connection:
         self._init_params(**params)
 
         # fallback hosts
+        # Only alt[0] went through the checks above; every other alternate
+        # reaches .transport_cls through switch().  Validate them all here
+        # so a bad alternate fails at construction rather than mid-failover.
+        for alt_url in alt:
+            if isinstance(alt_url, str) and '://' in alt_url:
+                _check_url_transport(urlparse(alt_url).scheme)
         self.alt = alt
         # keep text representation for .info
         # only temporary solution as this won't work when
@@ -234,6 +287,7 @@ class Connection:
             self.uri_prefix = uri_prefix
 
         self.declared_entities = set()
+        self._default_channel_lock = threading.Lock()
 
     def switch(self, conn_str):
         """Switch connection parameters to use a new URL or hostname.
@@ -252,6 +306,10 @@ class Connection:
         conn_params = (
             parse_url(conn_str) if "://" in conn_str else {"hostname": conn_str}
         )
+        # parse_url() sets transport to the raw URL scheme, overriding any
+        # transport given at construction time.
+        if conn_params.get('transport'):
+            _check_url_transport(conn_params['transport'])
         self._init_params(**dict(self._initial_params, **conn_params))
 
     def maybe_switch_next(self):
@@ -448,9 +506,14 @@ class Connection:
             round = self.completes_cycle(retries)
             if round:
                 interval = next(intervals)
-            if errback:
-                errback(exc, interval)
-            self.maybe_switch_next()  # select next host
+            try:
+                if errback:
+                    errback(exc, interval)
+            finally:
+                # Select next host after invoking errback so that the
+                # callback can inspect the failing host, but always
+                # switch even if errback raises.
+                self.maybe_switch_next()
 
             return interval if round else 0
 
@@ -489,9 +552,12 @@ class Connection:
 
     def revive(self, new_channel):
         """Revive connection after connection re-established."""
-        if self._default_channel and new_channel is not self._default_channel:
-            self.maybe_close_channel(self._default_channel)
+        with self._default_channel_lock:
+            default_channel = self._default_channel
+            if default_channel is None or new_channel is default_channel:
+                return
             self._default_channel = None
+        self.maybe_close_channel(default_channel)
 
     def ensure(self, obj, fun, errback=None, max_retries=None,
                interval_start=1, interval_step=1, interval_max=1,
@@ -505,8 +571,21 @@ class Connection:
 
         Arguments:
         ---------
-            obj: The object to ensure an action on.
-            fun (Callable): Method to apply.
+            obj: Object whose channel-dependent state must be restored
+                for the operation being retried.  It must implement
+                ``revive(channel)``.  On a connection error, after the
+                connection is re-established, ``revive`` is called with
+                the new channel and updates that state in place (it does
+                not return a replacement) so the next call to ``fun`` can
+                use it.  A :class:`~kombu.Producer` is a common example,
+                but any object that implements this contract is accepted.
+                ``revive`` is not called on every retry: channel errors
+                and errors in ``retry_errors`` are retried without this
+                reconnection sequence, and an exhausted retry limit may
+                raise before revival.
+            fun (Callable): Operation to retry.  Typically a method on
+                ``obj``, but any callable is accepted; it does not have
+                to be a bound method.
 
             errback (Callable): Optional callback called each time the
                 connection can't be established.  Arguments provided are
@@ -562,6 +641,7 @@ class Connection:
                         self._debug('ensure retry policy error: %r',
                                     exc, exc_info=1)
                     except conn_errors as exc:
+                        self.maybe_switch_next()  # select next host
                         if got_connection and not has_modern_errors:
                             # transport can not distinguish between
                             # recoverable/irrecoverable errors, so we propagate
@@ -589,7 +669,7 @@ class Connection:
                             on_revive(channel)
                         got_connection += 1
                     except chan_errors as exc:
-                        if max_retries is not None and retries > max_retries:
+                        if max_retries is not None and retries >= max_retries:
                             raise
                         self._debug('ensure channel error: %r',
                                     exc, exc_info=1)
@@ -608,6 +688,7 @@ class Connection:
 
         If a ``channel`` is not provided, then one will be automatically
         acquired (remember to close it afterwards).
+        The retry options also apply to establishing the initial connection.
 
         See Also
         --------
@@ -637,6 +718,19 @@ class Connection:
 
             def __call__(self, *args, **kwargs):
                 if channels[0] is None:
+                    # Apply the operation's retry policy before default_channel
+                    # can retry using only the connection's transport options.
+                    conn_opts = self.connection._extract_failover_opts()
+                    conn_opts.update({
+                        key: ensure_options[key]
+                        for key in (
+                            'errback', 'max_retries',
+                            'interval_start', 'interval_step', 'interval_max',
+                        )
+                        if key in ensure_options
+                    })
+                    self.connection._ensure_connection(**conn_opts)
+                    # default_channel reuses the connection established above.
                     self.revive(self.connection.default_channel)
                 return fun(*args, channel=channels[0], **kwargs), channels[0]
 
@@ -732,6 +826,10 @@ class Connection:
             return connection_as_uri
         fields = self.info()
         port, userid, password, vhost, transport = getfields(fields)
+        if not include_password:
+            password = mask
+        elif callable(password):
+            password = password()
 
         return as_url(
             transport, hostname, port, userid, password, quote(vhost),
@@ -960,7 +1058,9 @@ class Connection:
         self._ensure_connection(**conn_opts)
 
         if self._default_channel is None:
-            self._default_channel = self.channel()
+            with self._default_channel_lock:
+                if self._default_channel is None:
+                    self._default_channel = self.channel()
         return self._default_channel
 
     @property

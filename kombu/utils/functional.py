@@ -31,8 +31,9 @@ class ChannelPromise:
         try:
             return self.__value__
         except AttributeError:
-            value = self.__value__ = self.__contract__()
-            return value
+            pass
+        value = self.__value__ = self.__contract__()
+        return value
 
     def __repr__(self):
         try:
@@ -71,6 +72,40 @@ class LRUCache(UserDict):
                 for _ in range(len(data) - limit):
                     data.popitem(last=False)
 
+    def copy(self):
+        # UserDict.copy() would leave a plain dict in ``data``, which
+        # then fails on popitem()/eviction. Keep the order and limit.
+        with self.mutex:
+            c = self.__class__(self.limit)
+            c.data.update(self.data)
+            return c
+
+    # UserDict.__copy__ copies __dict__, so copy.copy() would share the
+    # lock with the original.
+    __copy__ = copy
+
+    # The UserDict operators would build the result as ``LRUCache(dict)``,
+    # putting the dict in ``limit``, and ``|=`` would skip eviction.
+    def __or__(self, other):
+        if not isinstance(other, (UserDict, dict)):
+            return NotImplemented
+        c = self.copy()
+        c.update(other)
+        return c
+
+    def __ror__(self, other):
+        if not isinstance(other, (UserDict, dict)):
+            return NotImplemented
+        with self.mutex:
+            c = self.__class__(self.limit)
+            c.update(other)
+            c.update(self.data)
+            return c
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
+
     def popitem(self, last=True):
         with self.mutex:
             return self.data.popitem(last)
@@ -78,7 +113,13 @@ class LRUCache(UserDict):
     def __setitem__(self, key, value):
         # remove least recently used key.
         with self.mutex:
-            if self.limit and len(self.data) >= self.limit:
+            # Only an insert can push the cache over its limit; overwriting
+            # a key that is already there keeps the same number of entries,
+            # so evicting for it would shrink the cache below the limit and
+            # throw away an unrelated key. ``update`` already gets this
+            # right, it only trims once the data has actually grown.
+            if (key not in self.data and
+                    self.limit and len(self.data) >= self.limit):
                 self.data.pop(next(iter(self.data)))
             self.data[key] = value
 
@@ -309,9 +350,15 @@ def retry_over_time(fun, catch, args=None, kwargs=None, errback=None,
     """
     kwargs = {} if not kwargs else kwargs
     args = [] if not args else args
-    interval_range = fxrange(interval_start,
-                             interval_max + interval_start,
-                             interval_step, repeatlast=True)
+    interval_range = (
+        min(value, float(interval_max))
+        for value in fxrange(
+            interval_start,
+            interval_max + interval_start,
+            interval_step,
+            repeatlast=True,
+        )
+    )
     end = time() + timeout if timeout else None
     for retries in count():
         try:
@@ -325,6 +372,10 @@ def retry_over_time(fun, catch, args=None, kwargs=None, errback=None,
                 callback()
             tts = float(errback(exc, interval_range, retries) if errback
                         else next(interval_range))
+            # The iterator values are clamped before they are observed by
+            # errback, and custom errback return values are clamped again
+            # before sleeping to honor the configured ceiling.
+            tts = min(tts, float(interval_max))
             if tts:
                 for _ in range(int(tts)):
                     if callback:

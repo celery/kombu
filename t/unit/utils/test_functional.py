@@ -20,6 +20,19 @@ class test_ChannelPromise:
         assert 'promise' in repr(ChannelPromise(obj))
         obj.assert_not_called()
 
+    def test_failing_contract(self):
+        def failing():
+            raise RuntimeError("failure for test")
+
+        p = ChannelPromise(failing)
+
+        with pytest.raises(RuntimeError, match="failure for test") as excinfo:
+            p()
+
+        # ensure the exception is not chained with internal ChannelPromise errors
+        assert excinfo.value.__context__ is None
+        assert excinfo.value.__cause__ is None
+
 
 class test_shufflecycle:
 
@@ -90,10 +103,86 @@ class test_LRUCache:
         x[7] = 7
         assert list(x.keys()), [3, 6 == 7]
 
+    def test_setitem_existing_key_does_not_evict(self):
+        x = LRUCache(limit=3)
+        x['a'], x['b'], x['c'] = 1, 2, 3
+
+        # overwriting a key already in the cache does not make it grow,
+        # so nothing may be evicted to make room for it.
+        x['c'] = 30
+
+        assert list(x.items()) == [('a', 1), ('b', 2), ('c', 30)]
+        assert len(x) == 3
+
+    def test_setitem_new_key_evicts_least_recently_used(self):
+        x = LRUCache(limit=2)
+        x['a'], x['b'] = 1, 2
+
+        x['c'] = 3
+
+        assert list(x.items()) == [('b', 2), ('c', 3)]
+
     def test_update_larger_than_cache_size(self):
         x = LRUCache(2)
         x.update({x: x for x in range(100)})
         assert list(x.keys()), [98 == 99]
+
+    def test_copy(self):
+        x = LRUCache(limit=2)
+        x.update(a=1, b=2)
+        y = x.copy()
+        assert y.limit == 2
+        assert list(y.keys()) == ['a', 'b']
+        y['c'] = 3
+        assert list(y.keys()) == ['b', 'c']
+        assert list(x.keys()) == ['a', 'b']
+        assert y.popitem(last=False) == ('b', 2)
+
+    def test_copy_module(self):
+        import copy
+        x = LRUCache(limit=2)
+        x.update(a=1, b=2)
+        y = copy.copy(x)
+        assert isinstance(y, LRUCache)
+        assert y.limit == 2
+        assert y.mutex is not x.mutex
+        assert y.data is not x.data
+        y['c'] = 3
+        assert list(y.keys()) == ['b', 'c']
+        assert list(x.keys()) == ['a', 'b']
+
+    def test_or(self):
+        x = LRUCache(limit=2)
+        x.update(a=1, b=2)
+        y = x | {'c': 3}
+        assert isinstance(y, LRUCache)
+        assert y.limit == 2
+        assert list(y.items()) == [('b', 2), ('c', 3)]
+        y['d'] = 4
+        assert list(y.keys()) == ['c', 'd']
+        assert list(x.keys()) == ['a', 'b']
+
+    def test_ror(self):
+        x = LRUCache(limit=2)
+        x.update(b=2, c=3)
+        y = {'a': 1} | x
+        assert isinstance(y, LRUCache)
+        assert y.limit == 2
+        assert list(y.items()) == [('b', 2), ('c', 3)]
+
+    def test_or_non_mapping(self):
+        x = LRUCache(limit=2)
+        with pytest.raises(TypeError):
+            x | 1
+        with pytest.raises(TypeError):
+            1 | x
+
+    def test_ior(self):
+        x = LRUCache(limit=2)
+        x.update(a=1, b=2)
+        x |= {'c': 3}
+        assert isinstance(x, LRUCache)
+        assert list(x.items()) == [('b', 2), ('c', 3)]
 
     def test_items(self):
         c = LRUCache()
@@ -178,7 +267,7 @@ class test_retry_over_time:
 
     def errback(self, exc, intervals, retries):
         interval = next(intervals)
-        sleepvals = (None, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 16.0)
+        sleepvals = (None, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 14.0, 14.0)
         self.index += 1
         assert interval == sleepvals[self.index]
         return interval
@@ -270,6 +359,66 @@ class test_retry_over_time:
             fun, self.Predicate,
             max_retries=None, errback=None, interval_max=14) == 42
         assert fun.calls == 11
+
+    def test_never_sleeps_longer_than_interval_max(self, monkeypatch):
+        durations = []
+        observed = []
+        pending = [0.0]
+
+        def fun():
+            # record the total time slept since the previous attempt.
+            durations.append(pending[0])
+            pending[0] = 0.0
+            raise KeyError()
+
+        def fake_sleep(seconds):
+            pending[0] += seconds
+
+        def errback(exc, intervals, retries):
+            interval = next(intervals)
+            observed.append(interval)
+            return interval
+
+        monkeypatch.setattr(utils, 'sleep', fake_sleep)
+
+        with pytest.raises(KeyError):
+            retry_over_time(
+                fun, (KeyError,),
+                max_retries=10,
+                errback=errback,
+                interval_start=1, interval_step=2, interval_max=6,
+            )
+
+        assert max(observed) <= 6
+        assert max(durations) <= 6
+
+    def test_errback_return_value_is_clamped(self, monkeypatch):
+        durations = []
+        pending = [0.0]
+
+        def fun():
+            durations.append(pending[0])
+            pending[0] = 0.0
+            raise KeyError()
+
+        def fake_sleep(seconds):
+            pending[0] += seconds
+
+        def errback(exc, intervals, retries):
+            next(intervals)
+            return 20
+
+        monkeypatch.setattr(utils, 'sleep', fake_sleep)
+
+        with pytest.raises(KeyError):
+            retry_over_time(
+                fun, (KeyError,),
+                max_retries=1,
+                errback=errback,
+                interval_start=1, interval_step=2, interval_max=6,
+            )
+
+        assert max(durations) <= 6
 
 
 @pytest.mark.parametrize('obj,expected', [
