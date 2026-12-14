@@ -432,6 +432,42 @@ class test_Queue:
         b.queue_unbind()
         assert 'queue_unbind' in b.channel
 
+    def test_unbind_from_by_name(self) -> None:
+        chan = Mock()
+        q = Queue('a')
+        q(chan).unbind_from('ex', routing_key='rk')
+        chan.queue_unbind.assert_called_once_with(
+            queue='a',
+            exchange='ex',
+            routing_key='rk',
+            arguments=None,
+            nowait=False,
+        )
+
+    def test_unbind_from_default_exchange(self) -> None:
+        chan = Mock()
+        q = Queue('a')
+        q(chan).unbind_from()
+        chan.queue_unbind.assert_called_once_with(
+            queue='a',
+            exchange='',
+            routing_key='',
+            arguments=None,
+            nowait=False,
+        )
+
+    def test_unbind_from_exchange_object(self) -> None:
+        chan = Mock()
+        q = Queue('a')
+        q(chan).unbind_from(self.exchange, routing_key='rk')
+        chan.queue_unbind.assert_called_once_with(
+            queue='a',
+            exchange='foo',
+            routing_key='rk',
+            arguments=None,
+            nowait=False,
+        )
+
     def test_as_dict(self) -> None:
         q = Queue('foo', self.exchange, 'rk')
         d = q.as_dict(recurse=True)
