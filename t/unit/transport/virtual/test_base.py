@@ -301,6 +301,30 @@ class test_Channel:
         assert not c.state.has_binding(ex, ex, ex)
         assert ex in c.purged
 
+    def test_queue_delete__unbound_queue(self, n='test_queue_delete__unbound'):
+        c = self.channel
+        c._delete = Mock(name='_delete')
+        c.queue_declare(n)
+
+        c.queue_delete(n)
+
+        c._delete.assert_called_once_with(n, '', '', None)
+
+    def test_queue_delete__bound_queue_is_deleted_once_per_binding(self):
+        c = self.channel
+        c._delete = Mock(name='_delete')
+        c.exchange_declare('e1')
+        c.exchange_declare('e2')
+        c.queue_declare('q')
+        c.queue_bind('q', 'e1', 'k1')
+        c.queue_bind('q', 'e2', 'k2')
+
+        c.queue_delete('q')
+
+        assert c._delete.call_count == 2
+        assert {call.args[1] for call in c._delete.call_args_list} == {
+            'e1', 'e2'}
+
     def test_queue_delete__if_empty(self, n='test_queue_delete__if_empty'):
         class PurgeChannel(virtual.Channel):
             purged = []
@@ -610,6 +634,7 @@ class test_Channel:
         c.queue_delete.assert_called_with('foo')
 
     def test_queue_delete_unknown_queue(self):
+        self.channel._delete = Mock(name='_delete')
         assert self.channel.queue_delete('xiwjqjwel') is None
 
     def test_queue_declare_passive(self):
