@@ -1879,3 +1879,100 @@ class test_SentinelManagerClose:
             assert sync_mgr.closed
             assert channel._async_sentinel_manager is None
             assert channel._sentinel_manager is None
+
+
+@pytest.mark.env('redis')
+@pytest.mark.parametrize('protocol', [2, 3])
+def test_event_loop_pubsub_survives_token_rotation(monkeypatch, protocol):
+    credentials = pytest.importorskip('redis.credentials')
+    host = os.environ.get('REDIS_HOST', 'localhost')
+    port = int(os.environ.get('REDIS_6379_TCP', '6379'))
+    admin = redis.Redis(host=host, port=port)
+    name = f'rotate-{uuid4().hex}'
+    listeners = []
+    users = []
+
+    def add_user():
+        # One ACL user per token, so that deleting the user makes Redis
+        # close every connection that still authenticates with it.
+        users.append(f'{name}-{len(users)}')
+        admin.acl_setuser(users[-1], enabled=True, passwords=['+secret'],
+                          keys=['*'], channels=['*'], commands=['+@all'])
+
+    class Token:
+        def try_get(self, key):
+            return users[-1]
+
+        def get_value(self):
+            return 'secret'
+
+    class Provider(credentials.StreamingCredentialProvider):
+        def get_credentials(self):
+            return users[-1], 'secret'
+
+        def on_next(self, callback):
+            listeners.append(callback)
+
+        def on_error(self, callback):
+            pass
+
+        def is_streaming(self):
+            return True
+
+    connparams = Channel._connparams
+    monkeypatch.setattr(
+        Channel, '_connparams',
+        lambda self, asynchronous=False: {
+            **connparams(self, asynchronous=asynchronous),
+            'protocol': protocol,
+        })
+    exchange = kombu.Exchange(name, type='fanout')
+    queue = kombu.Queue(name, exchange=exchange, auto_delete=True)
+    received = []
+
+    def on_message(body, message):
+        received.append(body)
+        message.ack()
+
+    def spin(seconds, until=lambda: False):
+        deadline = monotonic() + seconds
+        while monotonic() < deadline and not until():
+            for tick in hub.on_tick:
+                tick()
+            hub.fire_timers()
+            for fd, _ in hub.poller.poll(0.05):
+                callback, args = hub.readers[fd]
+                try:
+                    callback(*args)
+                except Empty:
+                    pass  # As the hub does.
+
+    add_user()
+    hub = Hub()
+    connection = kombu.Connection(
+        f'redis://{host}:{port}', credential_provider=Provider(),
+        transport_options={'reauth_check_interval': 0.1})
+    try:
+        with connection:
+            with kombu.Consumer(connection, queues=[queue],
+                                callbacks=[on_message]) as consumer:
+                connection.register_with_event_loop(hub)
+                spin(0.5)
+                assert consumer.channel.subclient.connection.get_protocol() \
+                    in (protocol, str(protocol))
+                for sequence in range(2):
+                    add_user()
+                    for listener in listeners:
+                        listener(Token())
+                    spin(0.5)
+                    # The previous token expires.
+                    admin.acl_deluser(users[-2])
+                    spin(0.5)
+                    with kombu.Connection(f'redis://{host}:{port}') as publisher:
+                        kombu.Producer(publisher, exchange=exchange).publish(
+                            sequence)
+                    spin(5, until=lambda: len(received) > sequence)
+                    assert received == list(range(sequence + 1))
+    finally:
+        hub.close()
+        admin.acl_deluser(*users)

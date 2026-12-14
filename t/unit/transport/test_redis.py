@@ -3422,31 +3422,6 @@ class test_Channel_streaming_reauth:
         conn.set_re_auth_token(token)
         assert self.channel._pending_reauth_token(conn) is token
 
-    # -- _pubsub_reauth_handled_by_redis ---------------------------------
-
-    def test_pubsub_reauth_handled_by_redis_resp3_int(self):
-        assert self.channel._pubsub_reauth_handled_by_redis(
-            self._conn(protocol=3)) is True
-
-    def test_pubsub_reauth_handled_by_redis_resp3_str(self):
-        assert self.channel._pubsub_reauth_handled_by_redis(
-            self._conn(protocol="3")) is True
-
-    def test_pubsub_reauth_handled_by_redis_resp2(self):
-        assert self.channel._pubsub_reauth_handled_by_redis(
-            self._conn(protocol=2)) is False
-
-    def test_pubsub_reauth_handled_by_redis_no_get_protocol(self):
-        conn = Mock(spec=['protocol'])
-        conn.protocol = 3
-        assert self.channel._pubsub_reauth_handled_by_redis(conn) is True
-
-    def test_pubsub_reauth_handled_by_redis_real_connection(self):
-        assert self.channel._pubsub_reauth_handled_by_redis(
-            redis.redis.Connection(protocol=2)) is False
-        assert self.channel._pubsub_reauth_handled_by_redis(
-            redis.redis.Connection(protocol=3)) is True
-
     # -- _flush_brpop_reauth ---------------------------------------------
 
     def test_flush_brpop_reauth_sends_auth_when_idle(self):
@@ -3540,12 +3515,85 @@ class test_Channel_streaming_reauth:
         conn.disconnect.assert_called_once_with()
         assert self.channel._in_listen is None
 
-    def test_flush_listen_reauth_left_to_redis_under_resp3(self):
+    def test_flush_listen_reauth_reconnects_under_resp3(self):
+        # redis-py does not re-authenticate the pub/sub connection under
+        # RESP3, as the poller acquires it: see celery/kombu#2927.
         conn = self._conn(token=object(), protocol=3)
         self._prime_subclient(conn)
+        self.channel._in_listen = conn
         self.channel._flush_listen_reauth()
-        conn.disconnect.assert_not_called()
-        conn.set_re_auth_token.assert_not_called()
+        conn.set_re_auth_token.assert_called_once_with(None)
+        conn.disconnect.assert_called_once_with()
+        assert self.channel._in_listen is None
+
+    def test_flush_listen_reauth_poller_acquired_resp3_connection(self):
+        # Regression guard for #2927, with real redis-py objects: redis-py
+        # registers RegisterReAuthForPubSub only for a connection that
+        # PubSub acquires itself, so it never sends AUTH on the one the
+        # poller acquires.  The pool still stores a rotated token on it, and
+        # the flush must then reconnect it.
+        credentials = pytest.importorskip('redis.credentials')
+        event = pytest.importorskip('redis.event')
+
+        class Provider(credentials.StreamingCredentialProvider):
+            def __init__(self):
+                self.listeners = []
+
+            def get_credentials(self):
+                return 'user', 'initial-token'
+
+            def on_next(self, callback):
+                self.listeners.append(callback)
+
+            def on_error(self, callback):
+                pass
+
+            def is_streaming(self):
+                return True
+
+        class FakeConnection(redis.redis.Connection):
+            def connect(self):
+                self._sock = Mock(name='sock')
+
+            def can_read(self, timeout=0):
+                # The pool asks this; no parser is connected (hiredis).
+                return False
+
+        provider = Provider()
+        pool = redis.redis.ConnectionPool(
+            connection_class=FakeConnection,
+            credential_provider=provider,
+            protocol=3,
+        )
+        subclient = redis.redis.Redis(
+            connection_pool=pool, credential_provider=provider,
+        ).pubsub()
+        self.channel.__dict__['subclient'] = subclient
+
+        poller = redis.MultiChannelPoller()
+        assert not poller._client_registered(self.channel, subclient, 'LISTEN')
+        conn = subclient.connection
+        conn.connect()
+        self.channel._in_listen = conn
+
+        assert provider.listeners
+        assert not any(
+            isinstance(listener.__self__, event.RegisterReAuthForPubSub)
+            for listener in provider.listeners
+        )
+
+        token = Mock(name='token')
+        for listener in provider.listeners:
+            listener(token)
+        # Stored by the pool, but nothing sends it: the connection is in use.
+        assert conn._re_auth_token is token
+        conn._sock.sendall.assert_not_called()
+
+        self.channel._flush_listen_reauth()
+
+        assert conn._sock is None
+        assert conn._re_auth_token is None
+        assert self.channel._in_listen is None
 
     def test_flush_listen_reauth_noop_without_pending_token(self):
         conn = self._conn(token=None, protocol=2)
