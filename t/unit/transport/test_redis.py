@@ -1667,6 +1667,68 @@ class test_Channel:
         self.channel.connection.cycle._on_connection_disconnect \
             .assert_called_once_with(connection)
 
+    def test_get_caps_none_timeout_for_brpop_health_check(self):
+        self.channel._queue_cycle = Mock(name='queue_cycle')
+        self.channel._queue_cycle.consume.return_value = ['a_queue']
+        self.channel.connection.cycle = Mock(name='cycle')
+        self.channel.brpop_timeout = 1
+        self.channel.health_check_interval = 25
+        connection = self.channel.client.connection
+        with patch('kombu.transport.redis.monotonic', return_value=100.0):
+            self.channel._brpop_start()
+
+        poller = redis.MultiChannelPoller()
+        poller._channels = [self.channel]
+        poller.poller = Mock(name='poller')
+        poller.poller.poll.return_value = []
+        poller.on_poll_start = Mock()
+        poller.maybe_refresh_binding_expiry = Mock()
+        poller.maybe_restore_messages = Mock()
+        connection.disconnect = Mock(
+            side_effect=lambda: self.channel._on_connection_disconnect(
+                connection))
+
+        # monotonic() is called by _brpop_health_timeout(), _poll_and_handle()
+        # (for the poll deadline), and maybe_check_brpop_health() once poll()
+        # times out after 26.0s.
+        with patch('kombu.transport.redis.monotonic',
+                   side_effect=[100.0, 100.0, 126.0]), \
+                patch('kombu.transport.redis._socket_readable',
+                      return_value=False):
+            with pytest.raises(Empty):
+                poller.get(Mock(), timeout=None)
+
+        poller.poller.poll.assert_called_once_with(26.0)
+        connection.disconnect.assert_called_once_with()
+
+    def test_brpop_health_timeout_respects_shorter_and_disabled(self):
+        self.channel._queue_cycle = Mock(name='queue_cycle')
+        self.channel._queue_cycle.consume.return_value = ['a_queue']
+        self.channel.brpop_timeout = 1
+        self.channel.health_check_interval = 25
+        with patch('kombu.transport.redis.monotonic', return_value=10.0):
+            self.channel._brpop_start()
+
+        poller = redis.MultiChannelPoller()
+        poller._channels = [self.channel]
+
+        with patch('kombu.transport.redis.monotonic', return_value=10.0):
+            # Shorter explicit timeout is kept unchanged.
+            assert poller._brpop_health_timeout(5.0) == 5.0
+            # Longer explicit timeout is capped at brpop_timeout + health_check_interval.
+            assert poller._brpop_health_timeout(60.0) == 26.0
+            assert poller._brpop_health_timeout(None) == 26.0
+
+        # Already overdue clamps to 0.
+        with patch('kombu.transport.redis.monotonic', return_value=100.0):
+            assert poller._brpop_health_timeout(None) == 0
+
+        # Disabling health_check_interval leaves timeout uncapped.
+        self.channel.health_check_interval = 0
+        with patch('kombu.transport.redis.monotonic', return_value=10.0):
+            assert poller._brpop_health_timeout(None) is None
+            assert poller._brpop_health_timeout(60.0) == 60.0
+
     def test_receive(self):
         s = self.channel.subclient = Mock()
         self.channel._fanout_to_queue['a'] = 'b'
@@ -4950,6 +5012,7 @@ class test_MultiChannelPoller:
         p.maybe_check_brpop_health = Mock()
 
         channel = Mock()
+        channel._in_poll = None
         p._channels = [channel]
         channel.active_queues = _aq
         channel.active_fanout_queues = _af
