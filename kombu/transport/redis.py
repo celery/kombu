@@ -1942,24 +1942,6 @@ class Channel(virtual.Channel):
             return None
         return getattr(connection, '_re_auth_token', None)
 
-    @staticmethod
-    def _pubsub_reauth_handled_by_redis(connection):
-        """Whether redis-py re-authenticates ``connection`` itself.
-
-        redis-py only re-authenticates *subscribed* connections in place when
-        the RESP3 protocol has been negotiated (see
-        ``redis.event.RegisterReAuthForPubSub``); a RESP2 subscriber
-        connection cannot process an ``AUTH`` command at all.  When RESP3 is in
-        use we therefore leave the pub/sub connection to redis-py and avoid
-        interfering with it.
-        """
-        get_protocol = getattr(connection, 'get_protocol', None)
-        if get_protocol is not None:
-            protocol = get_protocol()
-        else:
-            protocol = getattr(connection, 'protocol', 2)
-        return str(protocol) == '3'
-
     def maybe_reauth(self):
         """Flush pending streaming re-auth tokens onto long-lived connections.
 
@@ -2040,14 +2022,16 @@ class Channel(virtual.Channel):
         credential provider.  Fanout delivery is best-effort, so the brief
         reconnect is far less disruptive than a broker-forced disconnect.
 
-        Under RESP3, redis-py re-authenticates pub/sub connections itself, so
-        we leave those untouched.
+        RESP3 connections are reconnected the same way.  redis-py only
+        re-authenticates a RESP3 pub/sub connection in place (see
+        ``redis.event.RegisterReAuthForPubSub``) when ``PubSub`` acquires
+        the connection itself.  The poller acquires it instead (see
+        :meth:`MultiChannelPoller._client_registered`), so redis-py never
+        sends ``AUTH`` on it.
         """
         subclient = self.__dict__.get('subclient')  # only if property cached
         connection = getattr(subclient, 'connection', None)
         if self._pending_reauth_token(connection) is None:
-            return
-        if self._pubsub_reauth_handled_by_redis(connection):
             return
         logger.info('Refreshing Redis pub/sub connection to apply rotated '
                     'streaming credentials')
