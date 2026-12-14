@@ -50,6 +50,32 @@ class SimpleBase:
         with pytest.raises(q.Empty):
             q.get(block=False)
 
+    def test_get_nowait_returns_buffered_message(self):
+        a = self.Queue('get_nowait_buffer_a', no_ack=True)
+        b = self.Queue('get_nowait_buffer_b', no_ack=True)
+        for q in (a, b):
+            with pytest.raises(q.Empty):
+                q.get(timeout=0.01)
+
+        b.put('for b')
+        with pytest.raises(a.Empty):
+            a.get(timeout=0.01)
+
+        assert len(b.buffer) == 1
+        assert b.get_nowait().payload == 'for b'
+        assert not b.buffer
+        with pytest.raises(b.Empty):
+            b.get_nowait()
+
+        b.put('for b again')
+        with pytest.raises(a.Empty):
+            a.get(timeout=0.01)
+        assert len(b.buffer) == 1
+        assert b.get(block=False).payload == 'for b again'
+        assert not b.buffer
+        with pytest.raises(b.Empty):
+            b.get(block=False)
+
     def test_get_nowait_accept(self):
         q = self.Queue('test_accept', serializer='pickle', accept=['json'])
         q.put({'hello': 'SimpleSync'})
