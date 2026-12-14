@@ -130,6 +130,18 @@ class test_JSONEncoder:
 
 class test_dumps_loads:
 
+    @pytest.mark.parametrize(
+        "marker",
+        ["nope", "unknown", "missing_decoder"],
+    )
+    def test_loads_unsupported_type_includes_marker(self, marker):
+        payload = f'{{"__type__": "{marker}", "__value__": 1}}'
+        with pytest.raises(ValueError) as excinfo:
+            loads(payload)
+        assert excinfo.value.args[0] == "Unsupported type"
+        assert excinfo.value.args[1] == marker
+        assert excinfo.value.args[2] == {"__type__": marker, "__value__": 1}
+
     def test_dumps_custom_object(self):
         x = {'foo': Custom({'a': 'b'})}
         assert loads(dumps(x)) == {'foo': x['foo'].__json__()}

@@ -70,7 +70,7 @@ def object_hook(o: dict):
         if decoder:
             return decoder(o["__value__"])
         else:
-            raise ValueError("Unsupported type", type, o)
+            raise ValueError("Unsupported type", o["__type__"], o)
     else:
         return o
 
