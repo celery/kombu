@@ -151,6 +151,22 @@ class test_Producer:
         import zlib
         assert json.loads(zlib.decompress(m).decode('utf-8')) == message
 
+    @pytest.mark.parametrize('first,second', [('zlib', None), (None, 'zlib')])
+    def test_publish_reused_headers_with_compression(self, first, second):
+        headers = {'trace_id': 'abc'}
+        with Connection('memory://') as conn:
+            with conn.SimpleQueue(f'headers-{first}', no_ack=True) as queue:
+                queue.put('one', headers=headers, compression=first)
+                queue.put('two', headers=headers, compression=second)
+
+                for payload, compression in [('one', first), ('two', second)]:
+                    message = queue.get_nowait()
+                    assert message.payload == payload
+                    assert message.headers['trace_id'] == 'abc'
+                    assert ('compression' in message.headers) == bool(compression)
+
+        assert headers == {'trace_id': 'abc'}
+
     def test_prepare_custom_content_type(self):
         message = b'the quick brown fox'
         channel = self.connection.channel()
