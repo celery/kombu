@@ -5890,3 +5890,224 @@ def test_transport_imports_with_prerelease_redis_version():
     finally:
         sys.modules['kombu.transport.redis'] = saved_transport
         kombu.transport.redis = saved_transport
+
+
+class test_MultiChannelPoller_pubsub_instantiation_event:
+    """Pub/sub instantiation event for pre-acquired LISTEN connections.
+
+    The poller pre-acquires the pub/sub (LISTEN) connection in
+    ``_client_registered`` so it can register the socket before SUBSCRIBE.
+    Redis-py only dispatches
+    ``AfterPubSubConnectionInstantiationEvent`` — which attaches streaming
+    re-authentication (``RegisterReAuthForPubSub``) — when PubSub acquires
+    the connection itself, so the pre-acquired connection would never be
+    re-authenticated when a RESP3 streaming credential provider rotates
+    its token.
+
+    See https://github.com/celery/kombu/issues/2927.
+    """
+
+    def setup_method(self):
+        self.Poller = redis.MultiChannelPoller
+
+    def test_dispatches_event_for_preacquired_pubsub_connection(self):
+        pytest.importorskip('redis.event')
+        from redis.event import AfterPubSubConnectionInstantiationEvent
+        poller = self.Poller()
+        channel = Mock()
+        client = Mock(name='subclient')
+        client.connection = None
+        connection = Mock(name='connection')
+        client.connection_pool.get_connection.return_value = connection
+
+        poller._client_registered(channel, client, 'LISTEN')
+
+        client._event_dispatcher.dispatch.assert_called_once()
+        (event,), _ = client._event_dispatcher.dispatch.call_args
+        assert isinstance(event, AfterPubSubConnectionInstantiationEvent)
+        assert event.pubsub_connection is connection
+        assert event.connection_pool is client.connection_pool
+        assert event.connection_lock is client._lock
+
+    def test_no_event_when_connection_already_acquired(self):
+        poller = self.Poller()
+        channel = Mock()
+        client = Mock(name='subclient')
+        client.connection._sock = Mock()
+        poller._chan_to_sock[(channel, client, 'LISTEN')] = Mock()
+
+        poller._client_registered(channel, client, 'LISTEN')
+
+        client._event_dispatcher.dispatch.assert_not_called()
+        client.connection_pool.get_connection.assert_not_called()
+
+    def test_no_event_for_plain_client(self):
+        # The BRPOP client is a plain Redis client.  A real one also
+        # carries an ``_event_dispatcher`` but has no pub/sub ``_lock``,
+        # so dispatching for it would raise AttributeError; the notify
+        # must stay limited to the LISTEN path.
+        class FakeConnection(redis.redis.Connection):
+            def connect(self):
+                self._sock = Mock(name='sock')
+                self._sock.fileno.return_value = 13
+
+        pool = redis.redis.ConnectionPool(connection_class=FakeConnection)
+        client = redis.redis.Redis(connection_pool=pool)
+        assert client._event_dispatcher is not None  # plain client has one
+        assert not hasattr(client, '_lock')  # ... but no pub/sub lock
+
+        poller = self.Poller()
+        poller.poller = Mock()
+        assert poller._client_registered(Mock(), client, 'BRPOP') is False
+
+    def test_streaming_provider_attaches_and_reauths_resp3(self):
+        """End-to-end with real redis-py objects, offline.
+
+        A pre-acquired RESP3 pub/sub connection must end up with the
+        provider's re-auth callback attached, and a rotated token must be
+        flushed as an in-place AUTH on that connection.
+        """
+        credentials = pytest.importorskip('redis.credentials')
+        pytest.importorskip('redis.event')
+
+        class FakeToken:
+            def try_get(self, key):
+                return None
+
+            def get_value(self):
+                return 'rotated-token'
+
+        class FakeStreamingProvider(
+                credentials.StreamingCredentialProvider):
+            def __init__(self):
+                self.next_callbacks = []
+                self.error_callbacks = []
+
+            def get_credentials(self):
+                return 'initial-token'
+
+            def on_next(self, callback):
+                self.next_callbacks.append(callback)
+
+            def on_error(self, callback):
+                self.error_callbacks.append(callback)
+
+            def is_streaming(self):
+                return True
+
+        class FakeConnection(redis.redis.Connection):
+            def connect(self):
+                self._sock = Mock(name='sock')
+                self._sock.fileno.return_value = 13
+
+        provider = FakeStreamingProvider()
+        pool = redis.redis.ConnectionPool(
+            connection_class=FakeConnection,
+            credential_provider=provider,
+            protocol=3,
+        )
+        pubsub = redis.redis.Redis(connection_pool=pool).pubsub()
+        assert pubsub.connection is None
+
+        poller = self.Poller()
+        poller._client_registered(Mock(name='channel'), pubsub, 'LISTEN')
+
+        connection = pubsub.connection
+        assert connection is not None
+        # The event attached the provider's re-auth callback.
+        assert len(provider.next_callbacks) == 1
+
+        connection.send_command = Mock(name='send_command')
+        connection.read_response = Mock(name='read_response')
+        provider.next_callbacks[0](FakeToken())
+
+        connection.send_command.assert_called_once()
+        assert connection.send_command.call_args[0][0] == 'AUTH'
+        connection.read_response.assert_called_once_with()
+
+    def _fake_streaming_setup(self, protocol=3):
+        credentials = pytest.importorskip('redis.credentials')
+        pytest.importorskip('redis.event')
+
+        class FakeToken:
+            def try_get(self, key):
+                return None
+
+            def get_value(self):
+                return 'rotated-token'
+
+        class FakeStreamingProvider(
+                credentials.StreamingCredentialProvider):
+            def __init__(self):
+                self.next_callbacks = []
+                self.error_callbacks = []
+
+            def get_credentials(self):
+                return 'initial-token'
+
+            def on_next(self, callback):
+                self.next_callbacks.append(callback)
+
+            def on_error(self, callback):
+                self.error_callbacks.append(callback)
+
+            def is_streaming(self):
+                return True
+
+        class FakeConnection(redis.redis.Connection):
+            def connect(self):
+                self._sock = Mock(name='sock')
+                self._sock.fileno.return_value = 13
+
+        provider = FakeStreamingProvider()
+        pool = redis.redis.ConnectionPool(
+            connection_class=FakeConnection,
+            credential_provider=provider,
+            protocol=protocol,
+        )
+        pubsub = redis.redis.Redis(connection_pool=pool).pubsub()
+        return provider, pubsub
+
+    def test_repeated_registration_does_not_accumulate_listeners(self):
+        """Reconnect cycles must not stack re-auth callbacks.
+
+        Kombu never releases the pub/sub connection back to the pool (it
+        disconnects in place), so the pre-acquire branch runs once per
+        subclient lifetime and the provider ends up with exactly one
+        re-auth callback, however often the poller re-registers.
+        """
+        provider, pubsub = self._fake_streaming_setup()
+        poller = self.Poller()
+        channel = Mock(name='channel')
+
+        poller._client_registered(channel, pubsub, 'LISTEN')
+        poller._client_registered(channel, pubsub, 'LISTEN')
+        # kombu's reconnect path: in-place disconnect, same object.
+        pubsub.connection.disconnect()
+        poller._client_registered(channel, pubsub, 'LISTEN')
+        poller._client_registered(channel, pubsub, 'LISTEN')
+
+        assert len(provider.next_callbacks) == 1
+
+    def test_non_streaming_provider_gets_no_callback(self):
+        credentials = pytest.importorskip('redis.credentials')
+
+        class PlainProvider(credentials.CredentialProvider):
+            def get_credentials(self):
+                return 'static-token'
+
+        class FakeConnection(redis.redis.Connection):
+            def connect(self):
+                self._sock = Mock(name='sock')
+                self._sock.fileno.return_value = 13
+
+        pool = redis.redis.ConnectionPool(
+            connection_class=FakeConnection,
+            credential_provider=PlainProvider(),
+            protocol=3,
+        )
+        pubsub = redis.redis.Redis(connection_pool=pool).pubsub()
+        poller = self.Poller()
+        # Must not raise, even though the event is dispatched.
+        poller._client_registered(Mock(name='channel'), pubsub, 'LISTEN')
+        assert pubsub.connection is not None
