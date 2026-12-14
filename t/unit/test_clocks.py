@@ -54,6 +54,8 @@ class test_LamportClock:
         assert c.sort_heap(events) == m1
         assert c.sort_heap([m4, m5]) == m4
         assert c.sort_heap([m4, m5, m1]) == m4
+        # a single-event heap is already the latest event
+        assert c.sort_heap([m4]) == m4
 
 
 class test_timetuple:
