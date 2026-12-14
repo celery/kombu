@@ -336,7 +336,7 @@ class Producer:
         _publish = self._publish
 
         declare = [] if declare is None else declare
-        headers = {} if headers is None else headers
+        headers = {} if headers is None else dict(headers)
         retry_policy = {} if retry_policy is None else retry_policy
         routing_key = self.routing_key if routing_key is None else routing_key
         compression = self.compression if compression is None else compression
