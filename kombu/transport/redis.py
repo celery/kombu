@@ -1718,7 +1718,9 @@ class Channel(virtual.Channel):
     def _receive_one(self, c):
         response = None
         try:
-            response = c.parse_response()
+            # A readiness event can be stale after a disconnect or reconnect.
+            # Never wait for a pub/sub message on the event-loop thread.
+            response = c.parse_response(block=False, timeout=0)
         except self.connection_errors:
             self._in_listen = None
             raise

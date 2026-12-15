@@ -1721,6 +1721,9 @@ class test_Channel:
         s.parse_response.return_value = None
 
         assert self.channel._receive_one(self.channel.subclient) is None
+        # Readiness can be stale after a reconnect. A blocking read would
+        # prevent the worker from consuming ordinary queues or shutting down.
+        s.parse_response.assert_called_once_with(block=False, timeout=0)
 
     def test_receive_different_message_Type(self):
         s = self.channel.subclient = Mock()
