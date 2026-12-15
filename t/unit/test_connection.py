@@ -475,8 +475,43 @@ class test_Connection:
     def test_heartbeat_check(self):
         c = Connection(transport=Transport)
         c.transport.heartbeat_check = Mock()
+        c.connect()
         c.heartbeat_check(3)
         c.transport.heartbeat_check.assert_called_with(c.connection, rate=3)
+
+    def test_heartbeat_check_after_collect_is_noop(self):
+        # After collect() the owner has discarded the connection:
+        # _connection is None but _closed is still False. Reading
+        # self.connection here would open a new broker connection
+        # that nothing drains or closes (issue #2951).
+        c = Connection(port=5672, transport=Transport, heartbeat=10)
+        transport = c.transport
+        transport.heartbeat_check = Mock()
+        c.connect()
+        c.collect()
+        c._transport = transport
+        assert c._connection is None
+        assert not c._closed
+        assert not c.connected
+        c.heartbeat_check()
+        transport.heartbeat_check.assert_not_called()
+        assert c._connection is None
+        assert not c.connected
+
+    def test_heartbeat_check_after_release_is_noop(self):
+        # After release() self.connection is None, so the transport
+        # used to receive None and raise AttributeError.
+        c = Connection(port=5672, transport=Transport, heartbeat=10)
+        transport = c.transport
+        transport.heartbeat_check = Mock()
+        c.connect()
+        c.release()
+        c._transport = transport
+        assert c._connection is None
+        assert c._closed
+        c.heartbeat_check()
+        transport.heartbeat_check.assert_not_called()
+        assert c._connection is None
 
     def test_completes_cycle_no_cycle(self):
         c = Connection('amqp://')
