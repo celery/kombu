@@ -17,6 +17,9 @@ def test_dir():
     ('3.3.1', version_info_t(3, 3, 1, '', '')),
     ('3.3.1a3', version_info_t(3, 3, 1, 'a3', '')),
     ('3.3.1.a3.40c32', version_info_t(3, 3, 1, 'a3', '40c32')),
+    ('4.0.0+beta.2.6.g65c3daf', version_info_t(4, 0, 0, '', '')),
+    ('4.0.0-rc.1+build.5', version_info_t(4, 0, 0, '', 'rc')),
+    ('3.3.1.a3.40c32.7', version_info_t(3, 3, 1, 'a3', '40c32.7')),
 ])
 def test_version_string_as_tuple(version, expected):
     assert version_string_as_tuple(version) == expected
