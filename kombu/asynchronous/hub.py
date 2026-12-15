@@ -26,6 +26,10 @@ logger = get_logger(__name__)
 
 _current_loop: Hub | None = None
 
+# sentinel for "no entry in this direction", distinct from a
+# consolidated entry which is stored as None
+_MISSING = object()
+
 W_UNKNOWN_EVENT = """\
 Received unknown event %r for fd %r, please contact support!\
 """
@@ -294,33 +298,23 @@ class Hub:
     def add_writer(self, fds, callback, *args):
         return self.add(fds, callback, WRITE, args)
 
-    def remove_reader(self, fd):
+    def _remove_direction(self, fd, keep_from, keep_flags):
         fd = fileno(fd)
-        writable = fd in self.writers
-        on_write = self.writers.get(fd)
+        entry = keep_from.get(fd, _MISSING)
         try:
             self._remove_from_loop(fd)
         finally:
-            if writable:
-                if on_write is None:
-                    self.add(fd, None, WRITE, consolidate=True)
-                else:
-                    cb, args = on_write
-                    self.add(fd, cb, WRITE, args)
+            if entry is None:
+                self.add(fd, None, keep_flags, consolidate=True)
+            elif entry is not _MISSING:
+                cb, args = entry
+                self.add(fd, cb, keep_flags, args)
+
+    def remove_reader(self, fd):
+        self._remove_direction(fd, self.writers, WRITE | ERR)
 
     def remove_writer(self, fd):
-        fd = fileno(fd)
-        readable = fd in self.readers
-        on_read = self.readers.get(fd)
-        try:
-            self._remove_from_loop(fd)
-        finally:
-            if readable:
-                if on_read is None:
-                    self.add(fd, None, READ | ERR, consolidate=True)
-                else:
-                    cb, args = on_read
-                    self.add(fd, cb, READ | ERR, args)
+        self._remove_direction(fd, self.readers, READ | ERR)
 
     def _unregister(self, fd):
         try:

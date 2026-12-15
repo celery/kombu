@@ -400,6 +400,17 @@ class test_Hub:
         assert 2 in self.hub.consolidate
         assert self.hub.writers[2] is None
 
+    def test_remove_reader__consolidated_writer_keeps_err(self):
+        # celery registers consolidated inqueue writers with WRITE | ERR;
+        # the restored entry must keep ERR or select-based pollers stop
+        # watching the fd for errors
+        self.hub.poller = Mock(name='hub.poller')
+        self.hub.add(2, Mock(), READ)
+        self.hub.add(2, None, WRITE | ERR, (), consolidate=True)
+        self.hub.remove_reader(2)
+        assert self.hub.writers[2] is None
+        self.hub.poller.register.assert_called_with(2, WRITE | ERR)
+
     def test_remove_writer__consolidated_reader_is_restored(self):
         # regression: a consolidated reader (readers[fd] is None) must be
         # restored as consolidated, not unpacked as a (cb, args) tuple
@@ -410,6 +421,7 @@ class test_Hub:
         assert 2 in self.hub.consolidate
         assert self.hub.readers[2] is None
         assert 2 not in self.hub.writers
+        self.hub.poller.register.assert_called_with(2, READ | ERR)
 
     def test_add__consolidate(self):
         self.hub.poller = Mock(name='hub.poller')
