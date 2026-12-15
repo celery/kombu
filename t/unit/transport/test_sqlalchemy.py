@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 from base64 import b64decode
 from contextlib import contextmanager, suppress
@@ -277,5 +278,79 @@ class test_SqlAlchemy:
             ]
             for column in columns:
                 assert column.type.compile(dialect=dialect) == expected
+        finally:
+            conn.release()
+
+
+class test_SqlAlchemy_fork:
+
+    def test_after_fork_disposes_engines_without_closing(self):
+        from kombu.transport import sqlalchemy
+
+        engines = {'a': (Mock(), Mock()), 'b': (Mock(), Mock())}
+        with patch.dict(sqlalchemy.Channel._engines, engines, clear=True):
+            sqlalchemy._after_fork_in_child()
+        for engine, _ in engines.values():
+            engine.dispose.assert_called_once_with(close=False)
+
+    def test_after_fork_replaces_mutex(self):
+        from kombu.transport import sqlalchemy
+
+        old = sqlalchemy._MUTEX
+        try:
+            with patch.dict(sqlalchemy.Channel._engines, clear=True):
+                sqlalchemy._after_fork_in_child()
+            assert sqlalchemy._MUTEX is not old
+        finally:
+            sqlalchemy._MUTEX = old
+
+    @pytest.mark.skipif(not hasattr(os, 'fork'), reason='needs os.fork')
+    def test_forked_child_does_not_share_parent_connections(self, tmp_path):
+        from sqlalchemy import event
+
+        url = f'sqla+sqlite:///{tmp_path / "broker.sqlite"}'
+        conn = Connection(url)
+        try:
+            queue = conn.SimpleQueue('fork')
+            queue.put('from-parent')
+            engine, _ = conn.default_channel._engines[conn.hostname]
+            # Record which process opened each database connection,
+            # including the one the parent has already pooled.
+            event.listen(
+                engine, 'connect',
+                lambda _, record: record.info.setdefault('pid', os.getpid()),
+            )
+            with engine.connect() as c:
+                c.connection._connection_record.info.setdefault(
+                    'pid', os.getpid())
+
+            read_fd, write_fd = os.pipe()
+            pid = os.fork()
+            if pid == 0:  # pragma: no cover - runs in the child
+                status = 1
+                try:
+                    os.close(read_fd)
+                    child_conn = Connection(url)
+                    child_conn.SimpleQueue('fork').put('from-child')
+                    child_engine, _ = (
+                        child_conn.default_channel._engines[
+                            child_conn.hostname])
+                    with child_engine.connect() as c:
+                        owner = c.connection._connection_record.info['pid']
+                    os.write(write_fd, str(owner).encode())
+                    status = 0
+                finally:
+                    os._exit(status)
+            os.close(write_fd)
+            with os.fdopen(read_fd) as reader:
+                owner = int(reader.read() or 0)
+            _, status = os.waitpid(pid, 0)
+            assert os.waitstatus_to_exitcode(status) == 0
+            assert owner == pid
+
+            # The parent's own connection still works after the child exits.
+            bodies = {queue.get(timeout=1).payload for _ in range(2)}
+            assert bodies == {'from-parent', 'from-child'}
+            queue.close()
         finally:
             conn.release()

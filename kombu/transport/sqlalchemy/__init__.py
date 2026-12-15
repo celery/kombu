@@ -53,6 +53,7 @@ Moreover parameters of :func:`sqlalchemy.create_engine()` function can be passed
 """
 from __future__ import annotations
 
+import os
 import threading
 from json import dumps, loads
 from queue import Empty
@@ -81,6 +82,22 @@ VERSION = (1, 4, 1)
 __version__ = '.'.join(map(str, VERSION))
 
 _MUTEX = threading.RLock()
+
+
+def _after_fork_in_child():
+    """Stop a forked child from using its parent's database connections.
+
+    The child inherits the cached engines and their connection pools, so
+    without this it would check out, and corrupt, connections that the
+    parent is still using. ``dispose(close=False)`` gives each engine a new
+    pool without touching the parent's connections, as SQLAlchemy recommends
+    for :func:`os.fork`.
+    """
+    global _MUTEX
+    # Another thread of the parent may have held the lock during the fork.
+    _MUTEX = threading.RLock()
+    for engine, _ in Channel._engines.values():
+        engine.dispose(close=False)
 
 
 class Channel(virtual.Channel):
@@ -255,6 +272,10 @@ class Channel(virtual.Channel):
             MessageBase,
             {'__tablename__': self.message_tablename}
         )
+
+
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 class Transport(virtual.Transport):
