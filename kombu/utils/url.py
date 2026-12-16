@@ -94,7 +94,12 @@ def as_url(scheme, host=None, port=None, user=None, password=None,
             else:
                 parts.extend([':', safequote(password)])
         parts.append('@')
-    parts.append(safequote(host) if host else '')
+    if host and ':' in host:
+        # IPv6 literal: brackets delimit the host from the port, and
+        # the colons must not be percent-encoded.
+        parts.append(host if host.startswith('[') else f'[{host}]')
+    else:
+        parts.append(safequote(host) if host else '')
     if port:
         parts.extend([':', port])
     parts.extend(['/', path])
