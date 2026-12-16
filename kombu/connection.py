@@ -438,14 +438,28 @@ class Connection:
         try:
             gc_transport = self._transport._collect
         except AttributeError:
-            _timeo = socket.getdefaulttimeout()
-            socket.setdefaulttimeout(socket_timeout)
+            sock = None
+            orig_timeout = None
+            timeout_applied = False
+            if socket_timeout is not None:
+                sock = getattr(self._connection, 'sock', None)
+                if sock is not None and hasattr(sock, 'gettimeout') and hasattr(sock, 'settimeout'):
+                    try:
+                        orig_timeout = sock.gettimeout()
+                        sock.settimeout(socket_timeout)
+                        timeout_applied = True
+                    except OSError:
+                        pass
             try:
                 self._do_close_self()
             except socket.timeout:
                 pass
             finally:
-                socket.setdefaulttimeout(_timeo)
+                if timeout_applied:
+                    try:
+                        sock.settimeout(orig_timeout)
+                    except OSError:
+                        pass
         else:
             gc_transport(self._connection)
 
