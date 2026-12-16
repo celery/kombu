@@ -376,7 +376,8 @@ class test_SqlAlchemy_fork:
             resets_on_parent = []
             event.listen(
                 engine, 'reset',
-                lambda dbapi, record, *_: resets_on_parent.append(dbapi)
+                lambda dbapi, record, reset_state:
+                resets_on_parent.append(dbapi)
                 if record.info.get('pid') == parent else None,
             )
             # qsize() leaves the session in a transaction, holding a
@@ -411,5 +412,56 @@ class test_SqlAlchemy_fork:
             # The parent's session and connection still work.
             assert queue.get(timeout=1).payload == 'from-parent'
             queue.close()
+        finally:
+            conn.release()
+
+    def test_session_from_other_process_is_replaced(self, tmp_path):
+        # In-process version of the fork test above, so that coverage sees
+        # the code that otherwise only runs in the forked child.
+        conn = Connection(f'sqla+sqlite:///{tmp_path / "broker.sqlite"}')
+        try:
+            channel = conn.default_channel
+            queue = conn.SimpleQueue('fork')
+            queue.put('message')
+            assert queue.qsize() == 1  # leaves a transaction open
+            inherited = channel.session
+            assert inherited.in_transaction()
+            proxy = inherited.connection().connection
+            record = proxy._connection_record
+            dbapi_connection = proxy.dbapi_connection
+
+            with patch('kombu.transport.sqlalchemy.os.getpid',
+                       return_value=os.getpid() + 1):
+                session = channel.session
+                assert session is not inherited
+                assert channel.session is session
+                session.close()
+                channel._session = None
+
+            # Unhooked, so cleaning up the old session sends nothing on it.
+            assert proxy.dbapi_connection is None
+            assert record.dbapi_connection is None
+            dbapi_connection.close()
+            queue.close()
+        finally:
+            conn.release()
+
+    def test_session_without_transaction_is_replaced(self, tmp_path):
+        conn = Connection(f'sqla+sqlite:///{tmp_path / "broker.sqlite"}')
+        try:
+            channel = conn.default_channel
+            conn.SimpleQueue('fork').put('message')  # commits
+            inherited = channel.session
+            assert not inherited.in_transaction()
+
+            with patch('kombu.transport.sqlalchemy.os.getpid',
+                       return_value=os.getpid() + 1):
+                session = channel.session
+                assert session is not inherited
+                session.close()
+                channel._session = None
+
+            # Nothing checked a connection out to unhook it.
+            assert not inherited.in_transaction()
         finally:
             conn.release()
