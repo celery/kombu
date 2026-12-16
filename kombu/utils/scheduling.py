@@ -103,7 +103,7 @@ class sorted_cycle(priority_cycle):
 
     def consume(self, n):
         """Consume n items."""
-        return sorted(self.items[:n])
+        return sorted(self.items)[:n]
 
 
 def cycle_by_name(name):
