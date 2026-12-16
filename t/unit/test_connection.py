@@ -5,7 +5,7 @@ import socket
 import threading
 import time
 from copy import copy, deepcopy
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -328,6 +328,84 @@ class test_Connection:
 
         connection._do_close_self.side_effect = socket.timeout()
         connection.collect()
+
+    def test_collect_does_not_mutate_global_socket_timeout(self):
+        connection = Connection('memory://')
+        connection._transport = None
+        observed_default_timeouts = []
+
+        def fake_close():
+            observed_default_timeouts.append(socket.getdefaulttimeout())
+
+        connection._do_close_self = fake_close
+        connection._do_close_transport = Mock()
+
+        prev_default = socket.getdefaulttimeout()
+        try:
+            socket.setdefaulttimeout(12.5)
+            with patch('socket.setdefaulttimeout', wraps=socket.setdefaulttimeout) as mock_set_default:
+                connection.collect(socket_timeout=0.1)
+                mock_set_default.assert_not_called()
+            assert observed_default_timeouts == [12.5]
+            assert socket.getdefaulttimeout() == 12.5
+        finally:
+            socket.setdefaulttimeout(prev_default)
+
+    def test_collect_sets_timeout_on_connection_socket(self):
+        connection = Connection('memory://')
+        connection._transport = None
+        sock = Mock(name='sock')
+        sock.gettimeout.return_value = 30.0
+        uconn = Mock(name='_connection')
+        uconn.sock = sock
+        connection._connection = uconn
+        timeout_during_close = []
+
+        def fake_close():
+            timeout_during_close.append(sock.settimeout.call_args_list.copy())
+
+        connection._do_close_self = fake_close
+        connection._do_close_transport = Mock()
+
+        connection.collect(socket_timeout=0.1)
+
+        assert len(timeout_during_close) == 1
+        assert timeout_during_close[0] == [call(0.1)]
+        assert sock.settimeout.call_args_list == [call(0.1), call(30.0)]
+
+    def test_collect_ignores_oserror_when_restoring_closed_socket_timeout(self):
+        connection = Connection('memory://')
+        connection._transport = None
+        sock = Mock(name='sock')
+        sock.gettimeout.return_value = 30.0
+        sock.settimeout.side_effect = [None, OSError('Bad file descriptor')]
+        uconn = Mock(name='_connection')
+        uconn.sock = sock
+        connection._connection = uconn
+        connection._do_close_self = Mock()
+        connection._do_close_transport = Mock()
+
+        connection.collect(socket_timeout=0.1)
+
+        connection._do_close_self.assert_called_once_with()
+        assert sock.settimeout.call_args_list == [call(0.1), call(30.0)]
+
+    def test_collect_ignores_oserror_when_setting_timeout_on_closed_socket(self):
+        connection = Connection('memory://')
+        connection._transport = None
+        sock = Mock(name='sock')
+        sock.gettimeout.return_value = 30.0
+        sock.settimeout.side_effect = OSError('Bad file descriptor')
+        uconn = Mock(name='_connection')
+        uconn.sock = sock
+        connection._connection = uconn
+        connection._do_close_self = Mock()
+        connection._do_close_transport = Mock()
+
+        connection.collect(socket_timeout=0.1)
+
+        connection._do_close_self.assert_called_once_with()
+        assert sock.settimeout.call_args_list == [call(0.1)]
 
     def test_collect_transport_gone(self):
         connection = Connection('memory://')
