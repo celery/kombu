@@ -100,10 +100,26 @@ def _after_fork_in_child():
         engine.dispose(close=False)
 
 
+def _forget_parent_connection(session):
+    """Let go of the parent's connection held by an inherited session.
+
+    Closing the session, or letting the garbage collector clean it up,
+    would roll back and return its connection over the parent's socket.
+    Unhook the DBAPI connection first, as SQLAlchemy's recipe for
+    :func:`os.fork` does, so that nothing is sent on it.
+    """
+    if not session.in_transaction():
+        return
+    proxy = session.connection().connection
+    proxy._connection_record.dbapi_connection = None
+    proxy.dbapi_connection = None
+
+
 class Channel(virtual.Channel):
     """The channel class."""
 
     _session = None
+    _session_pid = None
     _engines = {}   # engine cache
 
     def __init__(self, connection, **kwargs):
@@ -154,9 +170,15 @@ class Channel(virtual.Channel):
 
     @property
     def session(self):
+        if self._session is not None and self._session_pid != os.getpid():
+            # Inherited across fork(): the session may hold a connection
+            # that belongs to the parent.
+            _forget_parent_connection(self._session)
+            self._session = None
         if self._session is None:
             _, Session = self._open()
             self._session = Session()
+            self._session_pid = os.getpid()
         return self._session
 
     def _get_or_create(self, queue):
