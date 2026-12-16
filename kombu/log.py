@@ -43,8 +43,18 @@ def get_loglevel(level):
 
 def naive_format_parts(fmt):
     parts = fmt.split('%')
-    for i, e in enumerate(parts[1:]):
-        yield None if not e or not parts[i - 1] else e[0]
+    # The original string is ``parts[0] + '%' + parts[1] + ...``; the k-th
+    # '%' sits between parts[k-1] and parts[k].  An empty parts[k] means
+    # the k-th '%' is immediately followed by the (k+1)-th one, so the two
+    # form an escaped literal '%%' that consumes no argument and both
+    # percents must be skipped together.
+    k = 1
+    while k < len(parts):
+        if parts[k]:
+            yield parts[k][0]
+            k += 1
+        else:
+            k += 2
 
 
 def safeify_format(fmt, args, filters=None):
