@@ -33,6 +33,8 @@ def test_parse_url():
     (('https', 'e.com', 80, 'u', 'p'), 'https://u:p@e.com:80/'),
     (('https', 'e.com', 80, None, 'p'), 'https://:p@e.com:80/'),
     (('https', 'e.com', 80, None, 'p', '/foo'), 'https://:p@e.com:80//foo'),
+    (('redis', '::1', 6379, 'u', 'p', '0'), 'redis://u:p@[::1]:6379/0'),
+    (('redis', '[::1]', 6379), 'redis://[::1]:6379/'),
 ])
 def test_as_url(urltuple, expected):
     assert as_url(*urltuple) == expected
@@ -41,6 +43,7 @@ def test_as_url(urltuple, expected):
 @pytest.mark.parametrize('url,expected', [
     ('foo', 'foo'),
     ('http://u:p@e.com//foo', 'http://u:**@e.com//foo'),
+    ('redis://u:p@[::1]:6379/0', 'redis://u:**@[::1]:6379/0'),
 ])
 def test_maybe_sanitize_url(url, expected):
     assert maybe_sanitize_url(url) == expected
