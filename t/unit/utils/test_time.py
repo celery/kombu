@@ -12,6 +12,7 @@ from kombu.utils.time import maybe_s_to_ms
     (303.33, 303330),
     (303.333, 303333),
     (303.3334, 303333),
+    (1.005, 1005),
     (None, None),
     (0, 0),
 ])
