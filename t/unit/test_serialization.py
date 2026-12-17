@@ -331,6 +331,19 @@ class test_Serialization:
         finally:
             enable_insecure_serializers()
 
+    def test_loads__registered_content_type_with_parameters(self):
+        register('vtest', lambda s: s, lambda s: 'decoded',
+                 'application/vnd.x+test; version=2', 'utf-8')
+        try:
+            content_type, content_encoding, data = dumps(
+                'data', serializer='vtest')
+            assert content_type == 'application/vnd.x+test; version=2'
+            assert loads(data, content_type, content_encoding,
+                         accept=prepare_accept_content(['vtest'])) == 'decoded'
+            assert loads(data, content_type, content_encoding) == 'decoded'
+        finally:
+            unregister('vtest')
+
     def test_raw_encode(self):
         assert raw_encode(b'foo') == (
             'application/data', 'binary', b'foo',
