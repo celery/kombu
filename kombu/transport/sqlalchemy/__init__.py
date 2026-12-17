@@ -296,7 +296,7 @@ class Channel(virtual.Channel):
         )
 
 
-if hasattr(os, 'register_at_fork'):
+if hasattr(os, 'register_at_fork'):  # pragma: no branch
     os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
