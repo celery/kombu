@@ -38,6 +38,16 @@ class SimpleBase:
         with pytest.raises(q.Empty):
             q.get(timeout=0.1)
 
+    def test_consume_after_close(self):
+        q = self.Queue('test_consume_after_close', no_ack=True)
+        with q:
+            q.put({'delivery': 1})
+            assert q.get(timeout=1).payload == {'delivery': 1}
+
+        with q:
+            q.put({'delivery': 2})
+            assert q.get(timeout=0.1).payload == {'delivery': 2}
+
     def test_produce__basic_get(self):
         q = self.Queue('test_produce__basic_get', no_ack=True)
         q.put({'hello': 'SimpleSync'})
