@@ -1721,6 +1721,9 @@ class test_Channel:
         s.parse_response.return_value = None
 
         assert self.channel._receive_one(self.channel.subclient) is None
+        # Readiness can be stale after a reconnect. A blocking read would
+        # prevent the worker from consuming ordinary queues or shutting down.
+        s.parse_response.assert_called_once_with(block=False, timeout=0)
 
     def test_receive_different_message_Type(self):
         s = self.channel.subclient = Mock()
@@ -4936,6 +4939,94 @@ class test_MultiChannelPoller:
         p._register_LISTEN(channel)
         assert p._register.call_count == 1
         assert channel._subscribe.call_count == 1
+
+    def test_client_registered_registers_pubsub_on_connect(self):
+        p = self.Poller()
+        channel = Mock()
+
+        pubsub = Mock(connection=None)
+        listen_conn = pubsub.connection_pool.get_connection.return_value
+        listen_conn._sock = None
+        assert not p._client_registered(channel, pubsub, 'LISTEN')
+        listen_conn.register_connect_callback.assert_called_once_with(
+            pubsub.on_connect,
+        )
+
+        # Already-attached connections are not re-registered.
+        listen_conn.register_connect_callback.reset_mock()
+        assert not p._client_registered(channel, pubsub, 'LISTEN')
+        listen_conn.register_connect_callback.assert_not_called()
+
+        brpop_client = Mock(connection=None)
+        brpop_conn = brpop_client.connection_pool.get_connection.return_value
+        brpop_conn._sock = None
+        assert not p._client_registered(channel, brpop_client, 'BRPOP')
+        brpop_conn.register_connect_callback.assert_not_called()
+
+    def test_pubsub_reconnect_inside_parse_response_resubscribes(self):
+        from redis import client as redis_client
+        from redis import exceptions as redis_exceptions
+        from redis.backoff import NoBackoff
+        from redis.connection import Encoder
+        from redis.retry import Retry
+
+        sent = []
+
+        class FakeConnection:
+            def __init__(self):
+                self._sock = object()
+                self._connect_callbacks = []
+                self.retry = Retry(NoBackoff(), 1)
+                self.health_check_interval = 0
+                self.next_health_check = 0
+                self.db = 0
+                self._failed = False
+
+            def should_reconnect(self):
+                return False
+
+            def register_connect_callback(self, callback):
+                self._connect_callbacks.append(callback)
+
+            def send_command(self, *args, **kwargs):
+                sent.append(args)
+
+            def disconnect(self):
+                self._sock = None
+
+            def connect(self):
+                self._sock = object()
+                for callback in self._connect_callbacks:
+                    callback(self)
+
+            def can_read(self, timeout=0):
+                if not self._failed:
+                    self._failed = True
+                    raise redis_exceptions.ConnectionError('dropped')
+                if not self._sock:
+                    self.connect()
+                return False
+
+        conn = FakeConnection()
+        pool = Mock()
+        pool.get_connection.return_value = conn
+        pool.get_encoder.return_value = Encoder('utf-8', 'strict', False)
+        pubsub = redis_client.PubSub(pool)
+
+        poller = self.Poller()
+        assert not poller._client_registered(Mock(), pubsub, 'LISTEN')
+        pubsub.psubscribe('/0.celeryev/*')
+        sent.clear()
+
+        assert pubsub.parse_response(block=False, timeout=0) is None
+        assert sent == [('PSUBSCRIBE', b'/0.celeryev/*')]
+
+        # A disconnect followed by a non-blocking read also reconnects
+        # inside can_read() and must resubscribe via the same callback.
+        sent.clear()
+        conn.disconnect()
+        assert pubsub.parse_response(block=False, timeout=0) is None
+        assert sent == [('PSUBSCRIBE', b'/0.celeryev/*')]
 
     def create_get(self, events=None, queues=None, fanouts=None):
         _pr = [] if events is None else events
