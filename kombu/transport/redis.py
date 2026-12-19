@@ -962,6 +962,10 @@ class MultiChannelPoller:
                 client.connection = client.connection_pool.get_connection()
             else:
                 client.connection = client.connection_pool.get_connection('_')
+            if cmd == 'LISTEN':
+                # Mirror PubSub.execute_command() so reconnects inside
+                # redis-py resubscribe instead of leaving an idle socket.
+                client.connection.register_connect_callback(client.on_connect)
         return (client.connection._sock is not None and
                 (channel, client, cmd) in self._chan_to_sock)
 
