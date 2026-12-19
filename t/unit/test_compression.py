@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import gzip
 import importlib.util
 import sys
+import zlib
 
 import pytest
 
-from kombu import compression
+from kombu import Connection, compression
 
 _has_brotli = importlib.util.find_spec('brotli') is not None
 
@@ -40,6 +42,41 @@ class test_compression:
         assert text != c
         d = compression.decompress(c, ctype)
         assert d == text
+
+    @pytest.mark.parametrize('name', ['gzip', 'zlib', 'application/x-gzip'])
+    @pytest.mark.parametrize('compress', [gzip.compress, zlib.compress])
+    def test_decompress__gzip_and_zlib_data(self, compress, name):
+        text = b'The Quick Brown Fox Jumps Over The Lazy Dog'
+        assert compression.decompress(compress(text), name) == text
+
+    def test_decompress__gzip_multiple_members(self):
+        body = gzip.compress(b'The Quick Brown Fox ') + gzip.compress(b'Jumps')
+        assert compression.decompress(body, 'gzip') == b'The Quick Brown Fox Jumps'
+
+    def test_decompress__gzip_truncated(self):
+        body = gzip.compress(b'The Quick Brown Fox Jumps Over The Lazy Dog')
+        with pytest.raises(EOFError):
+            compression.decompress(body[:-4], 'gzip')
+
+    def test_compress__gzip_still_sends_zlib(self):
+        # Consumers running older versions can only read zlib data.
+        text = b'The Quick Brown Fox Jumps Over The Lazy Dog'
+        body, ctype = compression.compress(text, 'gzip')
+        assert ctype == 'application/x-gzip'
+        assert zlib.decompress(body) == text
+
+    def test_consume_gzip_message_from_other_producer(self):
+        with Connection('memory://') as conn:
+            with conn.SimpleQueue('gzip-from-other-producer') as queue:
+                queue.producer.publish(
+                    gzip.compress(b'{"hello": "world"}'),
+                    content_type='application/json',
+                    content_encoding='utf-8',
+                    headers={'compression': 'application/x-gzip'},
+                )
+                message = queue.get_nowait()
+                assert message.payload == {'hello': 'world'}
+                message.ack()
 
     def test_compress__decompress__bzip2(self):
         text = b'The Brown Quick Fox Over The Lazy Dog Jumps'
