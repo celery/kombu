@@ -4979,7 +4979,11 @@ class test_MultiChannelPoller:
                 self.retry = Retry(NoBackoff(), 1)
                 self.health_check_interval = 0
                 self.next_health_check = 0
+                self.db = 0
                 self._failed = False
+
+            def should_reconnect(self):
+                return False
 
             def register_connect_callback(self, callback):
                 self._connect_callbacks.append(callback)
@@ -5015,14 +5019,14 @@ class test_MultiChannelPoller:
         sent.clear()
 
         assert pubsub.parse_response(block=False, timeout=0) is None
-        assert sent == [('PSUBSCRIBE', '/0.celeryev/*')]
+        assert sent == [('PSUBSCRIBE', b'/0.celeryev/*')]
 
         # A disconnect followed by a non-blocking read also reconnects
         # inside can_read() and must resubscribe via the same callback.
         sent.clear()
         conn.disconnect()
         assert pubsub.parse_response(block=False, timeout=0) is None
-        assert sent == [('PSUBSCRIBE', '/0.celeryev/*')]
+        assert sent == [('PSUBSCRIBE', b'/0.celeryev/*')]
 
     def create_get(self, events=None, queues=None, fanouts=None):
         _pr = [] if events is None else events
