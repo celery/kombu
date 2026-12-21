@@ -16,6 +16,7 @@ import pytest
 import redis
 
 import kombu
+from kombu.asynchronous.hub import Hub
 
 pytestmark = [
     pytest.mark.env('redis'),
@@ -113,7 +114,9 @@ def test_restore_visible_redelivers(cluster, name, options):
             queue(conn.default_channel).delete()
 
 
-def test_consumes_queues_in_different_slots_of_one_master(cluster, name):
+@pytest.mark.parametrize('path', ['hub', 'drain_events'])
+def test_consumes_queues_in_different_slots_of_one_master(
+        cluster, name, path):
     port = port_of(cluster, name)
     names = names_where(name, lambda n: port_of(cluster, n) == port)
     queues = [kombu.Queue(next(names)) for _ in range(3)]
@@ -128,7 +131,17 @@ def test_consumes_queues_in_different_slots_of_one_master(cluster, name):
             with conn.Consumer(queues, callbacks=[
                     lambda body, message: (received.append(body),
                                            message.ack())]):
-                consume_until(conn, lambda: len(received) == 3)
+                if path == 'hub':
+                    hub = Hub()
+                    try:
+                        conn.register_with_event_loop(hub)
+                        deadline = monotonic() + 10
+                        while len(received) < 3 and monotonic() < deadline:
+                            hub.run_once()
+                    finally:
+                        hub.close()
+                else:
+                    consume_until(conn, lambda: len(received) == 3)
             assert sorted(received) == sorted(q.name for q in queues)
             assert cluster.hlen(f'{name}-unacked') == 0
         finally:
@@ -178,6 +191,27 @@ def test_purge_and_delete(cluster, name, hash_tag):
         assert bound.queue_declare(passive=True).message_count == 1
         bound.delete()
         assert not cluster.exists(prefix + name)
+        assert not cluster.exists(f'{prefix}_kombu.binding.{name}')
+
+
+@pytest.mark.parametrize('hash_tag', ['', '{%s}'], ids=['plain', 'hash_tag'])
+def test_expiring_queue(cluster, name, hash_tag):
+    prefix = hash_tag and hash_tag % name
+    queue = kombu.Queue(name, kombu.Exchange(name), routing_key=name, expires=60)
+    received = []
+
+    with connect(name, hash_tag=prefix) as conn:
+        try:
+            conn.Producer().publish(
+                'hello', exchange=name, routing_key=name, declare=[queue])
+            assert 0 < cluster.pttl(prefix + name) <= 60_000
+            with conn.Consumer(queue, callbacks=[
+                    lambda body, message: (received.append(body),
+                                           message.ack())]):
+                consume_until(conn, lambda: received)
+            assert received == ['hello']
+        finally:
+            queue(conn.default_channel).delete()
         assert not cluster.exists(f'{prefix}_kombu.binding.{name}')
 
 

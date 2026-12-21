@@ -37,6 +37,8 @@ Without ``hash_tag``:
 * Queues are spread over the masters.
 * Message priorities are ignored, and a message can be lost or delivered
   twice if a consumer dies while it restores the message.
+* Queues with ``expires`` expire, but their bindings stay until the queue is
+  deleted.
 * A consumer uses a connection for every hash slot that it has queues in, so
   ``max_connections`` (per node, 10 by default) has to be higher than the
   number of queues it consumes.
@@ -616,6 +618,23 @@ class Channel(RedisChannel):
                     pipe.execute()
             else:
                 client.lpush(key, dumps(message))
+
+    # The scripts that expire binding tables use a table and the set of all
+    # deadlines, so they need ``hash_tag`` as well. Without it, the binding
+    # of an expiring queue stays until the queue is deleted.
+
+    def _queue_bind(self, exchange, routing_key, pattern, queue):
+        if self.hash_tag or queue not in self._expires:
+            return super()._queue_bind(exchange, routing_key, pattern, queue)
+        expires = self._expires.pop(queue)
+        try:
+            super()._queue_bind(exchange, routing_key, pattern, queue)
+        finally:
+            self._expires[queue] = expires
+
+    def maybe_refresh_binding_expiry(self):
+        if self.hash_tag:
+            super().maybe_refresh_binding_expiry()
 
     def _brpop_start(self, timeout=1):
         queues = self._queue_cycle.consume(len(self.active_queues))
