@@ -218,3 +218,38 @@ class test__kqueue:
         kq._kcontrol.assert_any_call(
             [(5, eventio.KQ_FILTER_READ, eventio.KQ_EV_DELETE)], 0,
         )
+
+
+# ---------------------------------------------------------------------------
+# _poll
+# ---------------------------------------------------------------------------
+
+class test__poll:
+
+    @pytest.fixture()
+    def poller(self):
+        with patch.object(eventio, 'xpoll', create=True) as mock_cls:
+            mock_cls.return_value = MagicMock(name='select.poll-instance')
+            yield eventio._poll()
+
+    def test_poll_none_timeout_blocks(self, poller):
+        # None must not become a 0 ms (non-blocking) timeout: on the
+        # platforms using _poll that made drain_events() busy-spin.
+        poller._quick_poll.return_value = [(5, eventio.POLLIN)]
+        assert poller.poll(None) == [(5, READ)]
+        poller._quick_poll.assert_called_once_with(-1)
+
+    @pytest.mark.parametrize('timeout,expected', [
+        (0, 0),
+        (-1, 0),
+        (1.5, 1500),
+        (0.0001, 1),
+    ])
+    def test_poll_timeout_conversion(self, poller, timeout, expected):
+        poller._quick_poll.return_value = []
+        assert poller.poll(timeout) == []
+        poller._quick_poll.assert_called_once_with(expected)
+
+    def test_poll_eintr_returns_none(self, poller):
+        poller._quick_poll.side_effect = _make_oserror(errno.EINTR)
+        assert poller.poll(None) is None

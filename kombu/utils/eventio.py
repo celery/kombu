@@ -229,7 +229,14 @@ class _poll:
     def poll(self, timeout, round=math.ceil,
              POLLIN=POLLIN, POLLOUT=POLLOUT, POLLERR=POLLERR,
              READ=READ, WRITE=WRITE, ERR=ERR, Integral=Integral):
-        timeout = 0 if timeout and timeout < 0 else round((timeout or 0) * 1e3)
+        # A None timeout blocks until an event arrives, like _epoll and
+        # _select; select.poll spells that as a negative timeout.
+        if timeout is None:
+            timeout = -1
+        elif timeout < 0:
+            timeout = 0
+        else:
+            timeout = round(timeout * 1e3)
         try:
             event_list = self._quick_poll(timeout)
         except (_selecterr, OSError) as exc:
