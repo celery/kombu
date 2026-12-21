@@ -113,8 +113,7 @@ from .redis import GlobalKeyPrefixMixin as RedisGlobalKeyPrefixMixin
 from .redis import MultiChannelPoller as RedisMultiChannelPoller
 from .redis import QoS as RedisQoS
 from .redis import Transport as RedisTransport
-from .redis import _after_fork_cleanup_channel
-from .redis import _socket_readable
+from .redis import _after_fork_cleanup_channel, _socket_readable
 
 try:
     import redis
