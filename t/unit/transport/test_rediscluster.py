@@ -313,16 +313,6 @@ class test_Channel:
         return Connection(transport=Transport, **kwargs)
 
     def test_init(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         hash_tag = None
         channel = self.create_connection().channel()
         assert channel.priority_steps == [0]
@@ -347,32 +337,12 @@ class test_Channel:
         assert channel.global_keyprefix == global_keyprefix
 
     def test_after_fork(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         channel = self.create_connection().channel()
         channel._after_fork()
         assert channel._client is None
         assert channel._in_poll_connections == set()
 
     def test_connparams_uses_rediss_scheme_for_tls(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         # Real redisclusters:// sets ssl; with the unit Transport mock we pass
         # ssl= explicitly so Channel._connparams builds a rediss:// bootstrap URL.
         import ssl as ssl_mod
@@ -388,16 +358,6 @@ class test_Channel:
         connection.close()
 
     def test_connparams_uses_redis_scheme_without_tls(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         connection = Connection(
             'rediscluster://:s3cret@cluster.example:7000',
             transport=Transport,
@@ -409,32 +369,12 @@ class test_Channel:
         connection.close()
 
     def test_redisclusters_scheme_enables_ssl(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         connection = Connection('redisclusters://user:s3cret@cluster.example:7000')
         assert connection.ssl
         assert connection.transport_cls == 'redisclusters'
         connection.close()
 
     def test_sep_transport_option(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         with Connection(transport=Transport, transport_options={
             'sep': ':',
         }) as conn:
@@ -447,16 +387,6 @@ class test_Channel:
             ]
 
     def test_ack_emulation_transport_option(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         conn = Connection(transport=Transport, transport_options={
             'ack_emulation': False,
         })
@@ -466,16 +396,6 @@ class test_Channel:
         assert chan.QoS == virtual.QoS
 
     def test_do_restore_message(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         client = Mock(name='client')
         pl1 = {'body': 'BODY'}
         spl1 = dumps(pl1)
@@ -506,16 +426,6 @@ class test_Channel:
             crit.assert_called()
 
     def test_do_restore_message_celery(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         payload = {
             "body": base64.b64encode(dumps([
                 [],
@@ -577,16 +487,6 @@ class test_Channel:
                                         dumps(result_payload))
 
     def test_restore_messages(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         message = Mock(name='message')
         message.delivery_tag = mock_tag = 'tag'
         channel = self.create_connection().channel()
@@ -598,16 +498,6 @@ class test_Channel:
         _do_restore_message.assert_called_with('M', 'EX', 'RK', ANY, False)
 
     def test_qos_restore_visible(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         channel = self.create_connection().channel()
         client = channel.client
         zrange = client.zrange = Mock()
@@ -644,16 +534,6 @@ class test_Channel:
         qos.restore_visible()
 
     def test_restore_by_tag(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         channel = self.create_connection(transport_options={'hash_tag': '{tag}'}).channel()
         qos = redis.QoS(channel)
         _do_restore_message = channel._do_restore_message = Mock()
@@ -663,16 +543,6 @@ class test_Channel:
             _do_restore_message.assert_called_with('M', 'EX', 'RK', ANY, False, key_prefix='{tag}')
 
     def test_restore(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         channel = self.create_connection(transport_options={'hash_tag': '{tag}'}).channel()
         message = Mock()
         _do_restore_message = channel._do_restore_message = Mock()
@@ -682,16 +552,6 @@ class test_Channel:
             _do_restore_message.assert_called_with('M', 'EX', 'RK', ANY, False, key_prefix='{tag}')
 
     def test_basic_consume_when_fanout_queue(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         self.channel.exchange_declare(exchange='txconfan', type='fanout')
         self.channel.queue_declare(queue='txconfanq')
         self.channel.queue_bind(queue='txconfanq', exchange='txconfan')
@@ -704,16 +564,6 @@ class test_Channel:
     @patch('redis.cluster.RedisCluster.execute_command')
     @patch('redis.cluster.NodesManager.initialize')
     def test_get_prefixed_client(self, mock_initialize, mock_execute_command):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         self.channel.global_keyprefix = "test_"
         PrefixedRedis = redis.Channel._get_client(self.channel)
         assert isinstance(PrefixedRedis(startup_nodes=[ClusterNode()]), redis.PrefixedStrictRedis)
@@ -722,16 +572,6 @@ class test_Channel:
     @patch("redis.cluster.RedisCluster.execute_command")
     @patch("redis.cluster.NodesManager.initialize")
     def test_global_keyprefix(self, mock_initialize, mock_execute_command, mock_keyslot):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         with Connection(transport=Transport) as conn:
             client = redis.PrefixedStrictRedis(global_keyprefix='foo_', startup_nodes=[ClusterNode()])
 
@@ -753,16 +593,6 @@ class test_Channel:
     @patch("redis.cluster.RedisCluster.execute_command")
     @patch("redis.cluster.NodesManager.initialize")
     def test_global_keyprefix_queue_bind(self, mock_initialize, mock_execute_command):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         with Connection(transport=Transport) as conn:
             client = redis.PrefixedStrictRedis(
                 global_keyprefix='foo_', startup_nodes=[ClusterNode()])
@@ -791,16 +621,6 @@ class test_Channel:
     @patch('redis.cluster.ClusterPubSub.execute_command')
     @patch('redis.cluster.NodesManager.initialize')
     def test_global_keyprefix_pubsub(self, mock_initialize, mock_pubsub, mock_execute_command):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         with Connection(transport=Transport) as conn:
             client = redis.PrefixedStrictRedis(global_keyprefix='foo_', startup_nodes=[ClusterNode()])
 
@@ -821,16 +641,6 @@ class test_Channel:
     @patch("redis.cluster.RedisCluster.execute_command")
     @patch('redis.cluster.NodesManager.initialize')
     def test_get_client(self, mock_initialize, mock_execute_command):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         import redis as R
         KombuRedis = redis.Channel._get_client(self.channel)
         assert isinstance(KombuRedis(startup_nodes=[ClusterNode()]), R.cluster.RedisCluster)
@@ -847,16 +657,6 @@ class test_Channel:
     @patch("redis.cluster.RedisCluster.execute_command")
     @patch('redis.cluster.NodesManager.initialize')
     def test_prefixed_pipeline(self, mock_initialize, mock_execute_command):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         client = redis.PrefixedStrictRedis(
             global_keyprefix='foo_', startup_nodes=[ClusterNode()])
         pipeline = client.pipeline()
@@ -869,16 +669,6 @@ class test_Channel:
         assert queued[1].args == ('SET', 'foo_b', '2')
 
     def test_brpop_read_raises(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         channel = self.create_connection().channel()
         conn = RedisConnection()
         read_response = conn.read_response = Mock()
@@ -912,16 +702,6 @@ class test_Channel:
         initialize.assert_called_with()
 
     def test_brpop_read_gives_None(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         conn = RedisConnection()
         read_response = conn.read_response = Mock()
         read_response.return_value = None
@@ -930,16 +710,6 @@ class test_Channel:
             self.channel._brpop_read(conn=conn)
 
     def test_poll_error(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         channel = self.create_connection().channel()
         conn = RedisConnection()
         with pytest.raises(Empty):
@@ -952,16 +722,6 @@ class test_Channel:
         assert conn._sock.data == []
 
     def test_redis_on_disconnect_channel_only_if_was_registered(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         """Test should check if the _on_disconnect method is called only
            if the channel was registered into the poller."""
         # given: mock pool and client
@@ -1038,16 +798,6 @@ class test_Redis:
         self.connection.close()
 
     def test_publish_get(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         channel = self.connection.channel()
         producer = Producer(channel, self.exchange, routing_key='test_Redis')
         self.queue(channel).declare()
@@ -1060,16 +810,6 @@ class test_Redis:
         assert self.queue(channel).get() is None
 
     def test_publish_consume(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         redis.poll = _poll
         connection = Connection(transport=Transport)
         channel = connection.channel()
@@ -1096,16 +836,6 @@ class test_Redis:
             channel.close()
 
     def test_purge(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         channel = self.connection.channel()
         producer = Producer(channel, self.exchange, routing_key='test_Redis')
         self.queue(channel).declare()
@@ -1118,16 +848,6 @@ class test_Redis:
         channel.close()
 
     def test_db_values(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         Connection(virtual_host=1,
                    transport=Transport).channel()
 
@@ -1141,16 +861,6 @@ class test_Redis:
             Connection('redis:///foo').channel()
 
     def test_db_port(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         c1 = Connection(port=None, transport=Transport).channel()
         c1.close()
 
@@ -1158,47 +868,17 @@ class test_Redis:
         c2.close()
 
     def test_close_poller_not_active(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         c = Connection(transport=Transport).channel()
         cycle = c.connection.cycle
         c.close()
         assert c not in cycle._channels
 
     def test_close_ResponseError(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         c = Connection(transport=Transport).channel()
         c.client.bgsave_raises_ResponseError = True
         c.close()
 
     def test_close_in_poll(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         c = Connection(transport=Transport).channel()
         conn = RedisConnection()
         conn._sock.data = [('BRPOP', ('test_Redis',))]
@@ -1208,16 +888,6 @@ class test_Redis:
         assert conn._sock.data == []
 
     def test_get__Empty(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         channel = self.connection.channel()
         with pytest.raises(Empty):
             channel._get('does-not-exist')
@@ -1231,30 +901,10 @@ class test_MultiChannelPoller:
         self.connection = Connection(transport=redis.Transport)
 
     def test_init(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         assert p._chan_active_queues_to_conn == {}
 
     def test_on_poll_start(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         p._channels = []
         p.on_poll_start()
@@ -1283,16 +933,6 @@ class test_MultiChannelPoller:
         p._register_LISTEN.assert_called_with(chan1)
 
     def test_on_poll_init(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         chan1 = Mock(name='chan1')
         p._channels = []
@@ -1308,16 +948,6 @@ class test_MultiChannelPoller:
         )
 
     def test_handle_event(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         chan = Mock(name='chan')
         conn = Mock(name='conn')
@@ -1338,31 +968,11 @@ class test_MultiChannelPoller:
         p.handle_event(13, ~(redis.READ | redis.ERR))
 
     def test_fds(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         p._fd_to_chan = {1: 2}
         assert p.fds == p._fd_to_chan
 
     def test_close_unregisters_fds(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         poller = p.poller = Mock()
         p._chan_to_sock.update({1: 1, 2: 2, 3: 3})
@@ -1379,16 +989,6 @@ class test_MultiChannelPoller:
         ]
 
     def test_close_when_unregister_raises_KeyError(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         p.poller = Mock()
         p._chan_to_sock.update({1: 1})
@@ -1396,16 +996,6 @@ class test_MultiChannelPoller:
         p.close()
 
     def test_close_resets_state(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         p.poller = Mock()
         p._channels = Mock()
@@ -1423,16 +1013,6 @@ class test_MultiChannelPoller:
         p._chan_active_queues_to_conn.clear.assert_called_with()
 
     def test_register_when_registered_reregisters(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         p.poller = Mock()
         channel, client, conn, type = Mock(), Mock(), Mock(), Mock()
@@ -1456,16 +1036,6 @@ class test_MultiChannelPoller:
         conn.connect.assert_called_with()
 
     def test_get_conns_for_channel(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         channel = Mock()
         channel.active_queues = ['queue']
@@ -1474,16 +1044,6 @@ class test_MultiChannelPoller:
         assert p._chan_active_queues_to_conn[(channel, 'queue')] == conns.pop()
 
     def test_register_BRPOP(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         conn = Mock()
         conn._sock = None
@@ -1507,16 +1067,6 @@ class test_MultiChannelPoller:
         assert p._register.call_count == 1
 
     def test_register_LISTEN(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         conn = Mock()
         conn._sock = None
@@ -1541,16 +1091,6 @@ class test_MultiChannelPoller:
         assert channel._subscribe.call_count == 1
 
     def test_on_readable(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         channel, conn, conn2, _brpop_read, _receive = Mock(), Mock(), Mock(), Mock(), Mock()
         channel.handlers = {'BRPOP': _brpop_read, 'LISTEN': _receive}
@@ -1573,16 +1113,6 @@ class test_MultiChannelPoller:
         _receive.assert_called_with(conn=conn)
 
     def test_on_readable_when_moved(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p = self.Poller()
         channel, conn, _brpop_read, _receive = Mock(), Mock(), Mock(), Mock()
         channel.handlers = {'BRPOP': _brpop_read, 'LISTEN': _receive}
@@ -1622,32 +1152,12 @@ class test_MultiChannelPoller:
         return p, channel
 
     def test_get_no_actions(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p, channel = self.create_get()
 
         with pytest.raises(redis.Empty):
             p.get(Mock())
 
     def test_qos_reject(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p, channel = self.create_get()
         qos = redis.QoS(channel)
         qos._remove_from_indices = Mock(name='_remove_from_indices')
@@ -1655,16 +1165,6 @@ class test_MultiChannelPoller:
         qos._remove_from_indices.assert_called_with(1234)
 
     def test_qos_requeue(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p, channel = self.create_get()
         qos = redis.QoS(channel)
         qos.restore_by_tag = Mock(name='restore_by_tag')
@@ -1672,16 +1172,6 @@ class test_MultiChannelPoller:
         qos.restore_by_tag.assert_called_with(1234, leftmost=True)
 
     def test_get_brpop_qos_allow(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p, channel = self.create_get(queues=['a_queue'])
         channel.qos.can_consume.return_value = True
 
@@ -1691,16 +1181,6 @@ class test_MultiChannelPoller:
         p._register_BRPOP.assert_called_with(channel)
 
     def test_get_brpop_qos_disallow(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p, channel = self.create_get(queues=['a_queue'])
         channel.qos.can_consume.return_value = False
 
@@ -1710,16 +1190,6 @@ class test_MultiChannelPoller:
         p._register_BRPOP.assert_not_called()
 
     def test_get_listen(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p, channel = self.create_get(fanouts=['f_queue'])
 
         with pytest.raises(redis.Empty):
@@ -1728,16 +1198,6 @@ class test_MultiChannelPoller:
         p._register_LISTEN.assert_called_with(channel)
 
     def test_get_receives_ERR(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p, channel = self.create_get(events=[(1, eventio.ERR)])
         conn = Mock()
         p._fd_to_chan[1] = (channel, conn, 'BRPOP')
@@ -1748,16 +1208,6 @@ class test_MultiChannelPoller:
         channel._poll_error.assert_called_with(conn, 'BRPOP')
 
     def test_get_receives_multiple(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         p, channel = self.create_get(events=[(1, eventio.ERR),
                                              (1, eventio.ERR)])
         conn = Mock()
@@ -1772,16 +1222,6 @@ class test_MultiChannelPoller:
 class test_Mutex:
 
     def test_mutex(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         client = Redis()
         set = client.set = Mock()
 
@@ -1809,16 +1249,6 @@ class test_GlobalKeyPrefixMixin:
     mixin.hash_tag = hash_tag
 
     def test_prefix_simple_args(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         for command in self.mixin.PREFIXED_SIMPLE_COMMANDS:
             prefixed_args = self.mixin._prefix_args([command, "fake_key"])
             assert prefixed_args == [
@@ -1827,16 +1257,6 @@ class test_GlobalKeyPrefixMixin:
             ]
 
     def test_prefix_delete_args(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         prefixed_args = self.mixin._prefix_args([
             "DEL",
             "fake_key",
@@ -1852,16 +1272,6 @@ class test_GlobalKeyPrefixMixin:
         ]
 
     def test_prefix_brpop_args(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         prefixed_args = self.mixin._prefix_args([
             "BRPOP",
             "fake_key",
@@ -1877,16 +1287,6 @@ class test_GlobalKeyPrefixMixin:
         ]
 
     def test_prefix_evalsha_args(self):
-        # audit: allow mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow assert-on-mock — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-boundary — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow duplicate-title — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow private-access — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow no-assert — kombu redis transport unit style: in-process fakes + Mock; cluster covered by REDIS_CLUSTER integration
-        # audit: allow vague-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow mechanism-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow title-is-symbol — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
-        # audit: allow shared-title — kombu redis transport unit style: titles mirror existing redis suite; behavior covered by REDIS_CLUSTER integration
         prefixed_args = self.mixin._prefix_args([
             "EVALSHA",
             "not_prefixed",
