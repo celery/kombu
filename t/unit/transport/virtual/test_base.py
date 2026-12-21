@@ -327,6 +327,18 @@ class test_Channel:
         assert not c.state.has_binding(n, n, n)
         assert n in c.purged
 
+    def test_queue_delete__without_bindings(self,
+                                            n='test_queue_delete__without_bindings'):
+        class PurgeChannel(virtual.Channel):
+            purged = []
+
+            def _purge(self, queue):
+                self.purged.append(queue)
+
+        c = PurgeChannel(self.channel.connection)
+        c.queue_delete(n)
+        assert n in c.purged
+
     def test_queue_purge(self, n='test_queue_purge'):
 
         class PurgeChannel(virtual.Channel):
