@@ -312,6 +312,26 @@ def test_reject_no_requeue_with_redrive_policy_is_redelivered(
 
 
 @pytest.mark.env('sqs')
+@pytest.mark.parametrize('task_name, redelivered', [
+    # The backoff policy hides a backoff task for 10 seconds.
+    ('tasks.example', False),
+    # Other tasks are requeued: visible after wait_time_seconds (0 here).
+    ('tasks.other', True),
+])
+def test_reject_requeue_on_backoff_queue(backoff_queue, task_name,
+                                         redelivered):
+    connection, queue = backoff_queue
+    with connection.SimpleQueue(queue) as simple_queue:
+        simple_queue.put('payload', headers={'task': task_name})
+        simple_queue.get(timeout=5).reject(requeue=True)
+        if redelivered:
+            simple_queue.get(timeout=5).ack()
+        else:
+            with pytest.raises(simple_queue.Empty):
+                simple_queue.get(timeout=2)
+
+
+@pytest.mark.env('sqs')
 class test_SQSDelaySeconds:
     """Per-message delay reaches SQS from both spellings, coerced and clamped."""
 

@@ -131,6 +131,15 @@ class AsyncSQSConnection(AsyncAWSQueryConnection):
         signer.sign(operation_name, request, signing_type=signing_type)
         prepared_request = request.prepare()
 
+        # A long poll legitimately holds the request for WaitTimeSeconds, so
+        # the HTTP deadline has to outlast it or empty polls get cut off and
+        # messages returned near the end are lost until visibility expires.
+        wait_time = (params or {}).get('WaitTimeSeconds')
+        if wait_time:
+            return self._mexe(
+                prepared_request, callback=callback,
+                timeout=max(20.0, float(wait_time) + 10.0),
+            )
         return self._mexe(prepared_request, callback=callback)
 
     @staticmethod
@@ -311,6 +320,15 @@ class AsyncSQSConnection(AsyncAWSQueryConnection):
     lookup = get_queue
 
     def _on_queue_ready(self, name, queues):
+        if isinstance(queues, dict):
+            # _on_list_ready() hands us the parsed ListQueues response
+            # ({"QueueUrls": [...]}), not the list of AsyncQueue objects
+            # the markers promise; turn the URLs into queues first.
+            # A timeout/5xx response arrives as [] and stays None.
+            queues = [
+                AsyncQueue(self, url)
+                for url in queues.get("QueueUrls", [])
+            ]
         return next(
             (q for q in queues if q.url.endswith(name)), None,
         )
@@ -341,7 +359,7 @@ class AsyncSQSConnection(AsyncAWSQueryConnection):
 def _query_object_encode(items):
     params = {}
     _query_object_encode_part(params, '', items)
-    return {k: v for k, v in params.items()}
+    return {**params}
 
 
 def _query_object_encode_part(params, prefix, part):

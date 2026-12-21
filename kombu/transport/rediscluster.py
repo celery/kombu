@@ -52,6 +52,7 @@ Transport Options
 from __future__ import annotations
 
 import functools
+import os
 from contextlib import contextmanager
 from queue import Empty
 from time import monotonic, time
@@ -465,10 +466,12 @@ class Channel(RedisChannel):
 
         if not self.ack_emulation:
             self.QoS = virtual.QoS
+        self._owner_pid = os.getpid()
         self._registered = False
         self._sentinel_manager = None
         self._async_sentinel_manager = None
         self._expires = {}
+        self._no_ack_queues = set()
         self._binding_expiry_refreshed_at = float('-inf')
         self._bindings_swept_at = float('-inf')
         self._queue_cycle = cycle_by_name(self.queue_order_strategy)()
@@ -552,6 +555,37 @@ class Channel(RedisChannel):
                         M, EX, RK = loads(bytes_to_str(P))
                         self._do_restore_message(M, EX, RK, pipe, leftmost)
                     pipe.execute()
+
+    # The standalone transport pops with a script that also records the
+    # message in ``unacked``, and wakes consumers through a list per queue.
+    # A script's keys must share a hash slot, which only ``hash_tag``
+    # guarantees, so this transport pops with RPOP and BRPOP instead and
+    # needs no wake lists.
+
+    def _pop(self, queue, record=False):
+        with self.conn_or_acquire() as client:
+            try:
+                for pri in self.priority_steps:
+                    item = client.rpop(self._q_for_pri(queue, pri))
+                    if item:
+                        return loads(bytes_to_str(item)), ''
+            finally:
+                self._maybe_update_queues_expire(client, queue)
+        raise Empty()
+
+    def _put(self, queue, message, **kwargs):
+        pri = self._get_message_priority(message, reverse=False)
+        key = self._q_for_pri(queue, pri)
+        with self.conn_or_acquire() as client:
+            if queue in self._expires:
+                with client.pipeline() as pipe:
+                    pipe.lpush(key, dumps(message))
+                    for p in self.priority_steps:
+                        pipe.pexpire(
+                            self._q_for_pri(queue, p), self._expires[queue])
+                    pipe.execute()
+            else:
+                client.lpush(key, dumps(message))
 
     def _brpop_start(self, timeout=1):
         queues = self._queue_cycle.consume(len(self.active_queues))
@@ -647,19 +681,25 @@ class Channel(RedisChannel):
 
     def close(self):
         self._closing = True
-        if self._in_poll or len(self._in_poll_connections) != 0:
-            try:
-                for conn in self._in_poll_connections.copy():
-                    self._brpop_read(**{'conn': conn})
-            except Empty:
-                pass
+        forked = self._owner_pid != os.getpid()
+
+        # Only the owning process may consume the pending BRPOP responses.
+        if not forked:
+            for conn in list(self._in_poll_connections):
+                try:
+                    self._brpop_read(conn=conn)
+                except (Empty, MovedError) + self.connection_errors:
+                    pass
         if not self.closed:
             self.connection.cycle.discard(self)
             client = self.__dict__.get('client')
-            if client is not None:
-                for queue in self._fanout_queues:
-                    if queue in self.auto_delete_queues:
-                        self.queue_delete(queue, client=client)
+            if client is not None and not forked:
+                try:
+                    for queue in self._fanout_queues:
+                        if queue in self.auto_delete_queues:
+                            self.queue_delete(queue, client=client)
+                except self.connection_errors:
+                    pass
             self._disconnect_pools()
             self._close_clients()
         virtual.Channel.close(self)
@@ -765,6 +805,10 @@ class Channel(RedisChannel):
                 (pipe.lpush if leftmost else pipe.rpush)(
                     key_prefix + self._q_for_pri(queue, pri), dumps(payload),
                 )
+        except self.connection_errors:
+            # Abort the transaction: it would otherwise remove the message
+            # from the unacked hash without requeueing it.
+            raise
         except Exception:
             crit('Could not restore message: %r', payload, exc_info=True)
 

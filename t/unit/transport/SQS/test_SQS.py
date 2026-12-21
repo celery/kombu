@@ -7,6 +7,7 @@ slightly.
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import random
@@ -863,6 +864,28 @@ class test_Channel:
             self.queue_name, self.queue_name, {'Messages': []}
         )
         assert result == 0
+
+        # ReceiveMessage times out or returns 5xx (returns [])
+        result = self.channel._on_messages_ready(
+            self.queue_name, self.queue_name, []
+        )
+        assert result == 0
+
+        result = self.channel._on_messages_ready(
+            self.queue_name, self.queue_name, None
+        )
+        assert result == 0
+
+    def test_on_messages_ready_after_receive_timeout(self):
+        # What _on_list_ready() returns for a ReceiveMessage that timed out (#2854).
+        from kombu.asynchronous.aws.connection import AsyncAWSQueryConnection
+        conn = AsyncAWSQueryConnection.__new__(AsyncAWSQueryConnection)
+        conn.sqs_connection = Mock()
+        messages = conn._on_list_ready(None, [], 'ReceiveMessage', Mock(status=599))
+        assert messages == []
+        assert self.channel._on_messages_ready(
+            self.queue_name, self.queue_name, messages
+        ) == 0
 
     @pytest.fixture
     def release_through_mock(self):
@@ -1982,6 +2005,71 @@ class test_Channel:
 
         assert channel.qos._dirty == {'test_message_id'}
 
+    @pytest.mark.parametrize(
+        'task_name, receive_count, requeued, visibility_timeout', [
+            # The backoff delay of the second receive replaces the requeue.
+            ('svc.tasks.tasks.task1', '2', False, 20),
+            # No backoff delay for a seventh receive: requeued as before.
+            ('svc.tasks.tasks.task1', '7', True, 10),
+            # Not a backoff task: requeued as before.
+            ('svc.tasks.tasks.task2', '2', True, 10),
+        ])
+    def test_basic_reject_with_requeue_on_backoff_queue(
+            self, task_name, receive_count, requeued, visibility_timeout):
+        """A requeue on a backoff queue changes the visibility once (#1824)."""
+        queue_url = example_predefined_queues['queue-1']['url']
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        channel = connection.channel()
+        channel.basic_qos(0, 1, False)
+        message = channel.Message({
+            'body': 'COPY_PROBE_123',
+            'headers': {'task': task_name},
+            'properties': {
+                'delivery_tag': 'RECEIPT_HANDLE',
+                'delivery_info': {
+                    'exchange': '',
+                    'routing_key': 'queue-1',
+                    'sqs_queue': queue_url,
+                    'sqs_message': {
+                        'ReceiptHandle': 'RECEIPT_HANDLE',
+                        'Attributes': {
+                            'ApproximateReceiveCount': receive_count,
+                        },
+                    },
+                },
+            },
+        }, channel=channel)
+        channel.qos.append(message, 'RECEIPT_HANDLE')
+        client = Mock()
+        channel.sqs = Mock(return_value=client)
+        put_delivery_info = []
+        put = channel._put
+
+        def record_put(queue, payload, **kwargs):
+            put_delivery_info.append(
+                dict(payload['properties']['delivery_info']))
+            return put(queue, payload, **kwargs)
+
+        channel._put = record_put
+
+        message.reject(requeue=True)
+
+        # SQS refuses a second change once the first made it visible.
+        client.change_message_visibility.assert_called_once_with(
+            QueueUrl=queue_url, ReceiptHandle='RECEIPT_HANDLE',
+            VisibilityTimeout=visibility_timeout)
+        client.send_message.assert_not_called()
+        client.delete_message.assert_not_called()
+        assert len(put_delivery_info) == (1 if requeued else 0)
+        for delivery_info in put_delivery_info:
+            # Restored without the SQS info, which stays on the delivery.
+            assert 'sqs_message' not in delivery_info
+            assert 'sqs_queue' not in delivery_info
+        assert message.delivery_info['sqs_queue'] == queue_url
+        assert channel.qos.can_consume()
+
     def test_is_backoff_task(self, reject_channel):
         channel, message = reject_channel
         message.headers = {'task': 'svc.tasks.tasks.task1'}
@@ -1994,6 +2082,22 @@ class test_Channel:
         assert not channel.qos.is_backoff_task('test_message_id')
 
         assert not channel.qos.is_backoff_task('unknown')
+
+    def test_has_backoff_delay(self, reject_channel):
+        channel, message = reject_channel
+        attributes = message.properties['delivery_info']['sqs_message'][
+            'Attributes']
+        message.headers = {'task': 'svc.tasks.tasks.task1'}
+        assert channel.qos._has_backoff_delay('test_message_id')
+
+        attributes['ApproximateReceiveCount'] = 7
+        assert not channel.qos._has_backoff_delay('test_message_id')
+
+        del attributes['ApproximateReceiveCount']
+        assert not channel.qos._has_backoff_delay('test_message_id')
+
+        message.headers = {'task': 'svc.tasks.tasks.task2'}
+        assert not channel.qos._has_backoff_delay('test_message_id')
 
     def test_is_backoff_task_without_backoff_config(self, reject_channel):
         channel, message = reject_channel
@@ -2126,6 +2230,142 @@ class test_Channel:
         call_kwargs = sqs_queue_mock.send_message.call_args[1]
         assert call_kwargs['MessageGroupId'] == 'tenant-456'
         assert call_kwargs['MessageDeduplicationId'] == 'unique-msg-789'
+
+    def test_put_keeps_message_attributes_when_the_message_is_sent_again(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        channel = connection.channel()
+        channel.sqs = Mock()
+        send_message = channel.sqs.return_value.send_message
+        attributes = {'tenant': {'DataType': 'String', 'StringValue': '42'}}
+        message = channel.prepare_message(
+            'body', properties={'message_attributes': attributes},
+        )
+
+        channel._put('queue-1', message)
+        channel._put('queue-1', message)
+
+        assert [
+            sent.kwargs['MessageAttributes']
+            for sent in send_message.call_args_list
+        ] == [attributes, attributes]
+        assert message['properties']['message_attributes'] == attributes
+        body = json.loads(
+            base64.b64decode(send_message.call_args.kwargs['MessageBody'])
+        )
+        assert 'message_attributes' not in body['properties']
+
+    def test_put_keeps_message_attributes_on_a_retried_publish(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        sqs_client = Mock()
+        sqs_client.send_message.side_effect = [
+            EndpointConnectionError(endpoint_url='https://sqs.us-east-1'),
+            {'MessageId': '1'},
+        ]
+        attributes = {'tenant': {'DataType': 'String', 'StringValue': '42'}}
+
+        with patch.object(SQS.Channel, 'sqs', return_value=sqs_client):
+            messaging.Producer(connection).publish(
+                'body', routing_key='queue-1', retry=True,
+                retry_policy={'max_retries': 1, 'interval_start': 0,
+                              'interval_step': 0, 'interval_max': 0},
+                message_attributes=attributes,
+            )
+
+        assert [
+            sent.kwargs['MessageAttributes']
+            for sent in sqs_client.send_message.call_args_list
+        ] == [attributes, attributes]
+
+    def test_fifo_put_reuses_deduplication_id_when_the_message_is_sent_again(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        channel = connection.channel()
+        channel.sqs = Mock()
+        send_message = channel.sqs.return_value.send_message
+        message = channel.prepare_message('body')
+
+        channel._put('queue-3.fifo', message)
+        channel._put('queue-3.fifo', message)
+
+        first, second = (
+            sent.kwargs['MessageDeduplicationId']
+            for sent in send_message.call_args_list
+        )
+        assert first == second
+        assert message['properties']['MessageDeduplicationId'] == first
+
+    def test_fifo_deduplication_id_survives_a_retried_publish(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        sqs_client = Mock()
+        sqs_client.send_message.side_effect = [
+            ReadTimeoutError(endpoint_url='https://sqs.us-east-1'),
+            {'MessageId': '1'},
+        ]
+
+        with patch.object(SQS.Channel, 'sqs', return_value=sqs_client):
+            messaging.Producer(connection).publish(
+                'body', routing_key='queue-3.fifo', retry=True,
+                retry_policy={'max_retries': 1, 'interval_start': 0,
+                              'interval_step': 0, 'interval_max': 0},
+            )
+
+        first, second = (
+            sent.kwargs['MessageDeduplicationId']
+            for sent in sqs_client.send_message.call_args_list
+        )
+        assert first == second
+
+    def test_fifo_retried_publish_with_message_attributes_keeps_one_id(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        sqs_client = Mock()
+        sqs_client.send_message.side_effect = [
+            ReadTimeoutError(endpoint_url='https://sqs.us-east-1'),
+            {'MessageId': '1'},
+        ]
+        attributes = {'tenant': {'DataType': 'String', 'StringValue': '42'}}
+
+        with patch.object(SQS.Channel, 'sqs', return_value=sqs_client):
+            messaging.Producer(connection).publish(
+                'body', routing_key='queue-3.fifo', retry=True,
+                retry_policy={'max_retries': 1, 'interval_start': 0,
+                              'interval_step': 0, 'interval_max': 0},
+                message_attributes=attributes,
+            )
+
+        sent = [c.kwargs for c in sqs_client.send_message.call_args_list]
+        first_id, second_id = (s['MessageDeduplicationId'] for s in sent)
+        assert first_id == second_id
+        assert [s['MessageAttributes'] for s in sent] == [attributes] * 2
+        for s in sent:
+            body = json.loads(base64.b64decode(s['MessageBody']))
+            assert body['properties']['MessageDeduplicationId'] == first_id
+            assert 'message_attributes' not in body['properties']
+
+    def test_fifo_each_publish_gets_its_own_deduplication_id(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        sqs_client = Mock()
+
+        with patch.object(SQS.Channel, 'sqs', return_value=sqs_client):
+            producer = messaging.Producer(connection)
+            producer.publish('first', routing_key='queue-3.fifo')
+            producer.publish('second', routing_key='queue-3.fifo')
+
+        first, second = (
+            sent.kwargs['MessageDeduplicationId']
+            for sent in sqs_client.send_message.call_args_list
+        )
+        assert first != second
 
     def test_message_group_id_with_special_characters(self):
         """Test MessageGroupId with special characters"""
@@ -2686,6 +2926,21 @@ class test_Channel:
                 },
             )
         ]
+
+    def test_put_fanout_fifo_reuses_deduplication_id_when_sent_again(
+        self, mock_fanout, channel_fixture: SQS.Channel
+    ):
+        message = {"body": "This is a value", "properties": {}}
+
+        channel_fixture._put_fanout("queue-1.fifo", message, "")
+        channel_fixture._put_fanout("queue-1.fifo", message, "")
+
+        first, second = (
+            sent.kwargs["request_params"]["MessageDeduplicationId"]
+            for sent in mock_fanout.publish.call_args_list
+        )
+        assert first == second
+        assert message["properties"]["MessageDeduplicationId"] == first
 
     def test_put_fanout_non_fifo_queue(self, mock_fanout, channel_fixture: SQS.Channel):
         # Arrange

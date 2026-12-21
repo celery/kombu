@@ -18,7 +18,7 @@ What's Changed
 
 - Add Redis Cluster transport (``rediscluster://`` / ``redisclusters://``),
   with TLS URL support, master→replica ``UNBLOCKED`` recovery, and CI that
-  re-runs the Redis integration suite against a single-node cluster
+  re-runs the Redis integration suite against a three-master cluster
   (supersedes #2204).
 
 

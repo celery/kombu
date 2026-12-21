@@ -89,8 +89,15 @@ Message Attributes
 https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-message-metadata.html
 
 SQS supports sending message attributes along with the message body.
-To use this feature, you can pass a 'message_attributes' as keyword argument
-to `basic_publish` method.
+To use this feature, pass ``message_attributes`` to ``Producer.publish``
+(or to Celery's ``apply_async``); it is sent as the SQS ``MessageAttributes``
+and kept out of the message body:
+
+.. code-block:: python
+
+    producer.publish(body, routing_key='myqueue', message_attributes={
+        'tenant': {'DataType': 'String', 'StringValue': '42'},
+    })
 
 Other Features supported by this transport
 ==========================================
@@ -132,6 +139,13 @@ exist in AWS) you can tell this transport about them as follows:
 
 Note that FIFO and standard queues must be named accordingly (the name of
 a FIFO queue must end with the .fifo suffix).
+
+A message published to a FIFO queue without a ``MessageDeduplicationId``
+gets a generated one, which is stored in its properties so that a retried
+publish reuses it. A consumer therefore sees the id in
+``message.properties``: republishing a received message with its
+properties to the same FIFO queue within SQS's 5-minute deduplication
+interval sends the same id, and SQS drops the new copy.
 
 backoff_policy & backoff_tasks are optional arguments. These arguments
 automatically change the message visibility timeout, in order to have
@@ -305,6 +319,11 @@ class QoS(virtual.QoS):
     """Quality of Service guarantees implementation for SQS."""
 
     def reject(self, delivery_tag, requeue=False):
+        if requeue and self._has_backoff_delay(delivery_tag):
+            # The backoff policy makes the message visible again. Requeueing
+            # it too would change its visibility twice, and SQS refuses the
+            # second change once the first has made it visible.
+            requeue = False
         super().reject(delivery_tag, requeue=requeue)
         routing_key, message, backoff_tasks, backoff_policy = \
             self._extract_backoff_policy_configuration_and_message(
@@ -334,6 +353,20 @@ class QoS(virtual.QoS):
         if not (routing_key and message and backoff_tasks and backoff_policy):
             return False
         return (message.headers or {}).get('task') in backoff_tasks
+
+    def _has_backoff_delay(self, delivery_tag):
+        """Return True if the backoff policy delays this delivery's retry."""
+        if not self.is_backoff_task(delivery_tag):
+            return False
+        backoff_policy = \
+            self._extract_backoff_policy_configuration_and_message(
+                delivery_tag)[3]
+        try:
+            _, number_of_retries = \
+                self.extract_task_name_and_number_of_retries(delivery_tag)
+        except KeyError:
+            return False
+        return backoff_policy.get(number_of_retries) is not None
 
     def apply_backoff_policy(self, routing_key, delivery_tag,
                              backoff_policy, backoff_tasks):
@@ -646,26 +679,20 @@ class Channel(virtual.Channel):
         q_url = self._new_queue(queue)
         kwargs = {'QueueUrl': q_url}
         if 'properties' in message:
-            if 'message_attributes' in message['properties']:
-                # we don't want to want to have the attribute in the body
-                kwargs['MessageAttributes'] = \
-                    message['properties'].pop('message_attributes')
+            properties = message['properties']
+            if 'message_attributes' in properties:
+                kwargs['MessageAttributes'] = properties['message_attributes']
             # Support SQS fair queue system.
-            if 'MessageGroupId' in message['properties']:
-                kwargs['MessageGroupId'] = \
-                    message['properties']['MessageGroupId']
-            delay_seconds = self._resolve_delay_seconds(
-                message['properties'])
+            if 'MessageGroupId' in properties:
+                kwargs['MessageGroupId'] = properties['MessageGroupId']
+            delay_seconds = self._resolve_delay_seconds(properties)
 
             # Support FIFO queues.
             if queue.endswith('.fifo'):
                 if 'MessageGroupId' not in kwargs:
                     kwargs['MessageGroupId'] = 'default'
-                if 'MessageDeduplicationId' in message['properties']:
-                    kwargs['MessageDeduplicationId'] = \
-                        message['properties']['MessageDeduplicationId']
-                else:
-                    kwargs['MessageDeduplicationId'] = str(uuid.uuid4())
+                kwargs['MessageDeduplicationId'] = properties.setdefault(
+                    'MessageDeduplicationId', str(uuid.uuid4()))
                 if delay_seconds is not None:
                     # SQS rejects DelaySeconds on a FIFO queue outright, so it
                     # is dropped here -- loudly, rather than silently.
@@ -676,6 +703,12 @@ class Channel(virtual.Channel):
                     )
             elif delay_seconds is not None:
                 kwargs['DelaySeconds'] = delay_seconds
+
+            if 'MessageAttributes' in kwargs:
+                message = {**message, 'properties': {
+                    key: value for key, value in properties.items()
+                    if key != 'message_attributes'
+                }}
 
         if self.sqs_base64_encoding:
             body = AsyncMessage().encode(dumps(message))
@@ -871,6 +904,8 @@ class Channel(virtual.Channel):
         )
 
     def _on_messages_ready(self, queue, qname, messages):
+        if not isinstance(messages, dict):
+            return 0
         msgs = messages.get('Messages')
         if not msgs:
             return 0
@@ -948,10 +983,16 @@ class Channel(virtual.Channel):
 
     def _restore(self, message,
                  unwanted_delivery_info=('sqs_message', 'sqs_queue')):
-        for unwanted_key in unwanted_delivery_info:
-            # Remove objects that aren't JSON serializable (Issue #1108).
-            message.delivery_info.pop(unwanted_key, None)
-        return super()._restore(message)
+        # Remove objects that aren't JSON serializable (Issue #1108), but
+        # only while the message is restored: a requeued message is still
+        # delivered, and the backoff policy reads them right after.
+        delivery_info = message.delivery_info
+        removed = {key: delivery_info.pop(key)
+                   for key in unwanted_delivery_info if key in delivery_info}
+        try:
+            return super()._restore(message)
+        finally:
+            delivery_info.update(removed)
 
     def basic_ack(self, delivery_tag, multiple=False):
         try:
@@ -1512,7 +1553,7 @@ class Channel(virtual.Channel):
             request_params["MessageGroupId"] = properties.get(
                 "MessageGroupId", "default"
             )
-            request_params["MessageDeduplicationId"] = properties.get(
+            request_params["MessageDeduplicationId"] = properties.setdefault(
                 "MessageDeduplicationId", str(uuid.uuid4())
             )
 

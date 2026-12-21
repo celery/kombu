@@ -418,7 +418,7 @@ class test_Channel:
         client.rpush.assert_any_call('george', spl2)
         client.rpush.assert_any_call('elaine', spl2)
 
-        client.rpush.side_effect = KeyError()
+        client.rpush.side_effect = ValueError()
         with patch('kombu.transport.rediscluster.crit') as crit:
             self.channel._do_restore_message(
                 pl2, 'ex', 'rkey', client,
