@@ -7,7 +7,7 @@ from collections import defaultdict
 from itertools import count
 from queue import Empty
 from queue import Queue as _Queue
-from unittest.mock import ANY, Mock, call, patch
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 
 import pytest
 from redis.exceptions import MovedError, ResponseError, TryAgainError
@@ -260,6 +260,9 @@ class RedisCluster(RedisCommandBase):
     def keyslot(self, key):
         return 0
 
+    def lock(self, *args, **kwargs):
+        return MagicMock(name='lock')
+
 
 DEFAULT_PORT = 6379
 DEFAULT_HOST = 'localhost'
@@ -340,7 +343,7 @@ class test_Channel:
         channel = self.create_connection().channel()
         channel._after_fork()
         assert channel._client is None
-        assert channel._in_poll_connections == set()
+        assert channel._in_poll_connections == {}
 
     def test_connparams_uses_rediss_scheme_for_tls(self):
         # Real redisclusters:// sets ssl; with the unit Transport mock we pass
@@ -528,10 +531,10 @@ class test_Channel:
         assert qos._vrestore_count == 1
 
         qos._vrestore_count = 0
-        # Mutex acquires on the node's redis_connection, not the cluster client.
-        node_set = client.nodes_manager.get_node_from_slot(0).redis_connection.set = Mock()
-        node_set.side_effect = redis.MutexHeld()
-        qos.restore_visible()
+        zrange.reset_mock()
+        with patch('kombu.transport.redis.Mutex', side_effect=_redis.MutexHeld):
+            qos.restore_visible()
+        zrange.assert_not_called()
 
     def test_restore_by_tag(self):
         channel = self.create_connection(transport_options={'hash_tag': '{tag}'}).channel()
@@ -587,7 +590,11 @@ class test_Channel:
                 dumps(body)
             )
 
-            client.keyslot('a')
+            # Commands already have the prefix when redis-py routes them.
+            client.keyslot('foo_a')
+            mock_keyslot.assert_called_with('foo_a')
+            channel.global_keyprefix = 'foo_'
+            channel._keyslot(client, 'a')
             mock_keyslot.assert_called_with('foo_a')
 
     @patch("redis.cluster.RedisCluster.execute_command")
@@ -882,7 +889,7 @@ class test_Redis:
         c = Connection(transport=Transport).channel()
         conn = RedisConnection()
         conn._sock.data = [('BRPOP', ('test_Redis',))]
-        c._in_poll_connections.add(conn)
+        c._in_poll_connections[conn] = 0
         c._in_poll = True
         c.close()
         assert conn._sock.data == []
@@ -902,7 +909,7 @@ class test_MultiChannelPoller:
 
     def test_init(self):
         p = self.Poller()
-        assert p._chan_active_queues_to_conn == {}
+        assert p._chan_slot_to_conn == {}
 
     def test_on_poll_start(self):
         p = self.Poller()
@@ -1001,7 +1008,7 @@ class test_MultiChannelPoller:
         p._channels = Mock()
         p._fd_to_chan = Mock()
         p._chan_to_sock = Mock()
-        p._chan_active_queues_to_conn = Mock()
+        p._chan_slot_to_conn = Mock()
 
         p._chan_to_sock.itervalues.return_value = []
         p._chan_to_sock.values.return_value = []
@@ -1010,7 +1017,7 @@ class test_MultiChannelPoller:
         p._channels.clear.assert_called_with()
         p._fd_to_chan.clear.assert_called_with()
         p._chan_to_sock.clear.assert_called_with()
-        p._chan_active_queues_to_conn.clear.assert_called_with()
+        p._chan_slot_to_conn.clear.assert_called_with()
 
     def test_register_when_registered_reregisters(self):
         p = self.Poller()
@@ -1039,9 +1046,9 @@ class test_MultiChannelPoller:
         p = self.Poller()
         channel = Mock()
         channel.active_queues = ['queue']
-        p._chan_active_queues_to_conn = {}
+        channel._keyslot.return_value = 7
         conns = p._get_conns_for_channel(channel)
-        assert p._chan_active_queues_to_conn[(channel, 'queue')] == conns.pop()
+        assert p._chan_slot_to_conn[(channel, 7)] == conns.pop()
 
     def test_register_BRPOP(self):
         p = self.Poller()
@@ -1147,6 +1154,7 @@ class test_MultiChannelPoller:
         channel = Mock()
         p._channels = [channel]
         channel.active_queues = _aq
+        channel._in_poll_connections = {}
         channel.active_fanout_queues = _af
 
         return p, channel
@@ -1217,28 +1225,6 @@ class test_MultiChannelPoller:
             p.get(Mock())
 
         channel._poll_error.assert_called_with(conn, 'BRPOP')
-
-
-class test_Mutex:
-
-    def test_mutex(self):
-        client = Redis()
-        set = client.set = Mock()
-
-        # Won
-        set.return_value = True
-        held = False
-        with redis.Mutex(client, 'foo1', 100):
-            held = True
-        assert held
-
-        # Did not win
-        set.return_value = False
-        held = False
-        with pytest.raises(redis.MutexHeld):
-            with redis.Mutex(client, 'foo1', 100):
-                held = True
-            assert not held
 
 
 class test_GlobalKeyPrefixMixin:

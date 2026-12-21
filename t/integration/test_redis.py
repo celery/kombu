@@ -346,7 +346,7 @@ class test_RedisBasicFunctionality(BasicFunctionality):
             else Transport.connection_errors)
         with pytest.raises(expected) as ex:
             invalid_connection.connection
-        assert ex.type in expected
+        assert issubclass(ex.type, expected)
 
 
 @pytest.mark.env('redis')
@@ -412,10 +412,6 @@ class test_RedisPriority(BasePriority):
                 assert received_messages[1] == {'msg': 'first'}
                 assert received_messages[2] == {'msg': 'third'}
 
-    @pytest.mark.skipif(
-        REDIS_CLUSTER,
-        reason='Requeue priority ordering still diverges on rediscluster',
-    )
     def test_publish_requeue_consume(self, connection):
         test_queue = kombu.Queue(
             'priority_requeue_test',

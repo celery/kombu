@@ -9,6 +9,42 @@ Features
 * Supports Priority: Yes (If hash_tag is set)
 * Supports TTL: No
 
+Hash tags
+=========
+Redis Cluster spreads keys over hash slots, and the slots over the masters.
+Commands on several keys, such as transactions, need all of them in one slot.
+Set the ``hash_tag`` transport option to put every key the transport uses in
+the same slot. It has to include the braces, and is put in front of every key
+as it is, before ``global_keyprefix``:
+
+.. code-block:: python
+
+    # The queue ``celery`` is stored in ``{kombu}myapp:celery``.
+    Connection('rediscluster://localhost:6379', transport_options={
+        'hash_tag': '{kombu}', 'global_keyprefix': 'myapp:'})
+
+Without the braces (``'kombu'``) it is only a prefix, and the keys still end
+up in different slots.
+
+With ``hash_tag``:
+
+* Priorities work, and unacknowledged messages are restored in a transaction.
+* One master takes the whole load of the broker. The cluster gives failover,
+  but doesn't spread the load.
+
+Without ``hash_tag``:
+
+* Queues are spread over the masters.
+* Message priorities are ignored, and a message can be lost or delivered
+  twice if a consumer dies while it restores the message.
+* A consumer uses a connection for every hash slot that it has queues in, so
+  ``max_connections`` (per node, 10 by default) has to be higher than the
+  number of queues it consumes.
+
+In both cases, a message is lost if its consumer dies right between taking it
+from the queue and recording it as unacknowledged. The standalone transport
+does both in one step.
+
 Connection String
 =================
 Connection string has the following format:
@@ -35,9 +71,8 @@ Transport Options
 * ``fanout_prefix``
 * ``fanout_patterns``
 * ``global_keyprefix``: (str) The global key prefix to be prepended to all keys
-* ``hash_tag``: (str) Prefix keys with it,
-                      effective at the same time as global_keyprefix.({hash_tag}{global_keyprefix}key)
-  used by Kombu
+* ``hash_tag``: (str) Hash tag, including its braces, such as ``'{kombu}'``,
+  to prepend to all keys, before ``global_keyprefix``. See `Hash tags`_.
 * ``socket_timeout``
 * ``socket_connect_timeout``
 * ``socket_keepalive``
@@ -51,11 +86,11 @@ Transport Options
 
 from __future__ import annotations
 
+import errno
 import functools
 import os
-from contextlib import contextmanager
 from queue import Empty
-from time import monotonic, time
+from time import monotonic
 from urllib.parse import quote
 
 from redis.exceptions import (AskError, MovedError, RedisClusterException,
@@ -64,7 +99,6 @@ from redis.exceptions import (AskError, MovedError, RedisClusterException,
 from kombu.exceptions import VersionMismatch
 from kombu.log import get_logger
 from kombu.transport import virtual
-from kombu.utils import uuid
 from kombu.utils.compat import register_after_fork
 from kombu.utils.encoding import bytes_to_str
 from kombu.utils.eventio import ERR, READ
@@ -75,7 +109,6 @@ from ..utils.scheduling import cycle_by_name
 from .redis import Channel as RedisChannel
 from .redis import GlobalKeyPrefixMixin as RedisGlobalKeyPrefixMixin
 from .redis import MultiChannelPoller as RedisMultiChannelPoller
-from .redis import MutexHeld
 from .redis import QoS as RedisQoS
 from .redis import Transport as RedisTransport
 from .redis import _after_fork_cleanup_channel
@@ -88,34 +121,6 @@ except ImportError:
 
 logger = get_logger(__name__)
 crit, warning = logger.critical, logger.warning
-
-
-@contextmanager
-def Mutex(client, name, expire):
-    """Acquire redis lock in non blocking way. Raise MutexHeld if not successful.
-
-    The internal implementation of lock uses uuid as the key, so it cannot be used in cluster mode. Use setnx instead
-    """
-    lock_id = uuid().encode('utf-8')
-    acquired = client.set(name, lock_id, ex=expire, nx=True)
-    try:
-        if acquired:
-            yield
-        else:
-            raise MutexHeld()
-    finally:
-        if acquired:
-            with client.pipeline() as pipe:
-                try:
-                    pipe.watch(name)
-                    if client.get(name) == lock_id:
-                        pipe.multi()
-                        pipe.delete(name)
-                        pipe.execute()
-                    else:
-                        pipe.unwatch()
-                except redis.exceptions.WatchError:
-                    pass
 
 
 class GlobalKeyPrefixMixin(RedisGlobalKeyPrefixMixin):
@@ -162,9 +167,6 @@ class PrefixedStrictRedis(GlobalKeyPrefixMixin, redis.RedisCluster):
             **kwargs,
         )
 
-    def keyslot(self, key):
-        return super().keyslot(f'{self.global_keyprefix}{key}')
-
 
 class PrefixedRedisPipeline(GlobalKeyPrefixMixin, redis.cluster.ClusterPipeline):
     """Custom Redis cluster pipeline that takes global_keyprefix into consideration."""
@@ -172,6 +174,15 @@ class PrefixedRedisPipeline(GlobalKeyPrefixMixin, redis.cluster.ClusterPipeline)
     def __init__(self, *args, **kwargs):
         self.global_keyprefix = kwargs.pop('global_keyprefix', '')
         redis.cluster.ClusterPipeline.__init__(self, *args, **kwargs)
+
+    # redis-py's versions skip ``execute_command``, and so the prefix, and
+    # can't be chained.
+
+    def delete(self, *names):
+        return self.execute_command('DEL', *names)
+
+    def exists(self, *names):
+        return self.execute_command('EXISTS', *names)
 
 
 class PrefixedRedisPubSub(redis.cluster.ClusterPubSub):
@@ -230,27 +241,6 @@ class QoS(RedisQoS):
     take effect in transaction. So we need to add prefix manually.
     """
 
-    def restore_visible(self, start=0, num=10, interval=10):
-        self._vrestore_count += 1
-        # ``interval or 1`` avoids ZeroDivisionError if misconfigured to 0.
-        if (self._vrestore_count - 1) % (interval or 1):
-            return
-        with self.channel.conn_or_acquire() as client:
-            ceil = time() - self.visibility_timeout
-            try:
-                node = client.nodes_manager.get_node_from_slot(
-                    client.keyslot(self.unacked_mutex_key))
-                with Mutex(node.redis_connection, self.unacked_mutex_key,
-                           self.unacked_mutex_expire):
-                    visible = client.zrange(
-                        self.unacked_index_key, ceil, 0,
-                        desc=True, byscore=True,
-                        offset=num and start, num=num, withscores=True)
-                    for tag, score in visible or []:
-                        self.restore_by_tag(tag, client)
-            except MutexHeld:
-                pass
-
     def restore_by_tag(self, tag, client=None, leftmost=False):
 
         def restore_transaction(pipe):
@@ -263,7 +253,7 @@ class QoS(RedisQoS):
 
         with self.channel.conn_or_acquire(client) as client:
             if self.channel.hash_tag:
-                node = client.nodes_manager.get_node_from_slot(client.keyslot(self.unacked_key))
+                node = self.channel._node_for_key(client, self.unacked_key)
                 node.redis_connection.transaction(restore_transaction,
                                                   self.channel.global_keyprefix + self.unacked_key)
             else:
@@ -285,20 +275,22 @@ class QoS(RedisQoS):
 class MultiChannelPoller(RedisMultiChannelPoller):
     """Async I/O poller for Redis cluster transport.
 
-    Add _chan_active_queues_to_conn to record queue to redis.Connection mapping
+    A blocking pop can only name keys of one hash slot, even if one node has
+    several of the slots, so a channel has a connection per slot it consumes
+    from: one with ``hash_tag``, and at most one per queue without.
     """
 
     def __init__(self):
         super().__init__()
         # channel1
-        #     |-> redis.connection1(fd1 <-> node1)
-        #     |-> redis.connection2(fd2 <-> node2)
+        #     |-> redis.connection1(fd1 <-> slot1 on node1)
+        #     |-> redis.connection2(fd2 <-> slot2 on node1)
         # channel2
-        #     |-> redis.connection3(fd3 <-> node1)
-        #     |-> redis.connection4(fd4 <-> node3)
+        #     |-> redis.connection3(fd3 <-> slot1 on node1)
+        #     |-> redis.connection4(fd4 <-> slot3 on node3)
 
-        # (channel, queue) -> conn
-        self._chan_active_queues_to_conn = {}
+        # (channel, slot) -> conn
+        self._chan_slot_to_conn = {}
 
     def close(self):
         for fd in self._chan_to_sock.values():
@@ -309,7 +301,33 @@ class MultiChannelPoller(RedisMultiChannelPoller):
         self._channels.clear()
         self._fd_to_chan.clear()
         self._chan_to_sock.clear()
-        self._chan_active_queues_to_conn.clear()
+        self._chan_slot_to_conn.clear()
+
+    def discard(self, channel):
+        super().discard(channel)
+        for key in [k for k in self._chan_slot_to_conn if k[0] is channel]:
+            del self._chan_slot_to_conn[key]
+
+    def _forget_connection(self, connection):
+        """Drop the registrations of a connection and return their fds."""
+        for key in list(self._chan_to_sock):
+            if key[2] is connection:
+                del self._chan_to_sock[key]
+        fds = [fd for fd, (_, conn, _) in self._fd_to_chan.items()
+               if conn is connection]
+        for fd in fds:
+            del self._fd_to_chan[fd]
+        return fds
+
+    def _on_connection_disconnect(self, connection):
+        for fd in self._forget_connection(connection):
+            try:
+                self.poller.unregister(fd)
+            except (KeyError, AttributeError, TypeError, ValueError):
+                pass
+            except OSError as exc:
+                if exc.errno != errno.EBADF:
+                    raise
 
     def _register(self, channel, client, conn, type):
         if (channel, client, conn, type) in self._chan_to_sock:
@@ -328,18 +346,21 @@ class MultiChannelPoller(RedisMultiChannelPoller):
 
     def _get_conns_for_channel(self, channel):
         conns = set()
+        client = channel.client
         for queue in channel.active_queues:
-            if (channel, queue) not in self._chan_active_queues_to_conn:
-                slot = channel.client.keyslot(queue)
-                node = channel.client.nodes_manager.get_node_from_slot(slot, read_from_replicas=False)
-                # Different queues use different connections
+            # A queue's priority lists only exist with ``hash_tag``, and so
+            # are in the slot of the queue.
+            slot = channel._keyslot(client, queue)
+            conn = self._chan_slot_to_conn.get((channel, slot))
+            if conn is None:
+                node = client.nodes_manager.get_node_from_slot(slot)
                 pool = node.redis_connection.connection_pool
                 try:
                     conn = pool.get_connection()
                 except TypeError:
                     conn = pool.get_connection('_')
-                self._chan_active_queues_to_conn[(channel, queue)] = conn
-            conns.add(self._chan_active_queues_to_conn[(channel, queue)])
+                self._chan_slot_to_conn[(channel, slot)] = conn
+            conns.add(conn)
         return conns
 
     def _register_BRPOP(self, channel):
@@ -364,26 +385,24 @@ class MultiChannelPoller(RedisMultiChannelPoller):
 
     def _update_brpop_polling(self):
         # Cluster stores ``(channel, conn, type)`` in ``_fd_to_chan`` (one
-        # BRPOP socket per node).  The standalone poller's 2-tuple logic does
+        # BRPOP socket per slot).  The standalone poller's 2-tuple logic does
         # not apply; pause/resume is handled by skipping handlers when QoS is
         # full in ``on_readable``.
         return
 
     def maybe_check_brpop_health(self):
-        # Cluster tracks outstanding BRPOP on ``_in_poll_connections`` rather
-        # than a single ``channel._in_poll`` connection object.
+        # Cluster tracks every outstanding BRPOP in ``_in_poll_connections``
+        # rather than a single one in ``channel._in_poll``.
         now = monotonic()
         for channel in self._channels:
-            sent_at = channel._brpop_sent_at
-            if (not channel._in_poll_connections
-                    or not isinstance(sent_at, (int, float))
-                    or not channel.brpop_timeout
-                    or not channel.health_check_interval):
+            if not channel.brpop_timeout or not channel.health_check_interval:
                 continue
-            waited = now - sent_at
-            if waited < channel.brpop_timeout + channel.health_check_interval:
-                continue
-            for connection in list(channel._in_poll_connections):
+            for connection, sent_at in list(
+                    channel._in_poll_connections.items()):
+                waited = now - sent_at
+                if waited < (channel.brpop_timeout +
+                             channel.health_check_interval):
+                    continue
                 sock = getattr(connection, '_sock', None)
                 if sock is None or _socket_readable(sock):
                     continue
@@ -418,9 +437,9 @@ class MultiChannelPoller(RedisMultiChannelPoller):
             if conn == redis_connection:
                 del self._chan_to_sock[(channel, client, conn, type)]
 
-        for channel, queue in list(self._chan_active_queues_to_conn.keys()):
-            if self._chan_active_queues_to_conn[(channel, queue)] == redis_connection:
-                del self._chan_active_queues_to_conn[(channel, queue)]
+        for key, conn in list(self._chan_slot_to_conn.items()):
+            if conn == redis_connection:
+                del self._chan_slot_to_conn[key]
         try:
             self.poller.unregister(redis_connection._sock)
         except (KeyError, ValueError, AttributeError):
@@ -444,7 +463,6 @@ class Channel(RedisChannel):
 
     _client = None
     _in_poll = False
-    _in_poll_connections = set()
     _in_listen = False
 
     hash_tag = ''
@@ -452,6 +470,9 @@ class Channel(RedisChannel):
     unacked_index_key = 'unacked_index'
     unacked_mutex_key = 'unacked_mutex'
     global_keyprefix = ''
+
+    #: Batches need a pool for a single node.
+    supports_batch_publish = False
 
     from_transport_options = (
             RedisChannel.from_transport_options +
@@ -467,6 +488,8 @@ class Channel(RedisChannel):
         if not self.ack_emulation:
             self.QoS = virtual.QoS
         self._owner_pid = os.getpid()
+        #: Connections with an unanswered BRPOP: when it was sent.
+        self._in_poll_connections = {}
         self._registered = False
         self._sentinel_manager = None
         self._async_sentinel_manager = None
@@ -520,10 +543,17 @@ class Channel(RedisChannel):
         self._client = None
         self._in_poll_connections.clear()
 
+    def _keyslot(self, client, key):
+        # The prefixed client only prefixes the keys of commands.
+        return client.keyslot(self.global_keyprefix + key)
+
+    def _node_for_key(self, client, key):
+        return client.nodes_manager.get_node_from_slot(
+            self._keyslot(client, key))
+
     def _on_connection_disconnect(self, connection):
-        if self._in_poll is not None and connection in self._in_poll_connections:
+        if self._in_poll_connections.pop(connection, None) is not None:
             self._in_poll = None
-            self._in_poll_connections.discard(connection)
         if self._in_listen is connection:
             self._in_listen = None
         if self.connection and self.connection.cycle:
@@ -544,7 +574,7 @@ class Channel(RedisChannel):
 
         with self.conn_or_acquire() as client:
             if self.hash_tag:
-                node = client.nodes_manager.get_node_from_slot(client.keyslot(self.unacked_key))
+                node = self._node_for_key(client, self.unacked_key)
                 node.redis_connection.transaction(restore_transaction, self.global_keyprefix + self.unacked_key)
             else:
                 # Without transactions, problems may occur
@@ -594,24 +624,23 @@ class Channel(RedisChannel):
         pri_queues = [self._q_for_pri(queue, pri) for pri in self.priority_steps
                       for queue in queues]
         self._in_poll = True
-        self._brpop_sent_at = monotonic()
 
-        node_to_keys = {}
+        slot_to_keys = {}
         for key in pri_queues:
-            node = self.client.nodes_manager.get_node_from_slot(
-                self.client.keyslot(key))
-            node_to_keys.setdefault(f'{node.host}:{node.port}', []).append(key)
+            slot_to_keys.setdefault(
+                self._keyslot(self.client, key), []).append(key)
 
-        for chan, client, conn, cmd in self.connection.cycle._chan_to_sock:
-            expected = (self, self.client, 'BRPOP')
-            keys = node_to_keys.get(f'{conn.host}:{conn.port}')
-
-            if keys and (chan, client, cmd) == expected:
-                command_args = ['BRPOP', *keys, timeout]
-                if self.global_keyprefix:
-                    command_args = self.client._prefix_args(command_args)
-                conn.send_command(*command_args)
-                self._in_poll_connections.add(conn)
+        for slot, keys in slot_to_keys.items():
+            conn = self.connection.cycle._chan_slot_to_conn.get((self, slot))
+            # A reply on one connection starts the next round for all. Those
+            # still blocked must not get another BRPOP, or they pile up.
+            if conn is None or conn in self._in_poll_connections:
+                continue
+            command_args = ['BRPOP', *keys, timeout]
+            if self.global_keyprefix:
+                command_args = self.client._prefix_args(command_args)
+            conn.send_command(*command_args)
+            self._in_poll_connections[conn] = monotonic()
 
     def _brpop_read(self, **options):
         conn = options.pop('conn', None)
@@ -663,12 +692,11 @@ class Channel(RedisChannel):
             else:
                 raise Empty()
         finally:
-            self._in_poll_connections.discard(conn)
+            self._in_poll_connections.pop(conn, None)
             # To avoid inconsistencies between _in_poll and _in_poll_connections
             # in abnormal situations, _in_poll is set to None after any
             # connection being read.
             self._in_poll = None
-            self._brpop_sent_at = None
 
     def _receive(self, **kwargs):
         super()._receive()
@@ -773,13 +801,10 @@ class Channel(RedisChannel):
                 'Redis cluster transport requires redis-py versions 4.1.0 or later. '
                 'You have {0.__version__}'.format(redis))
 
-        if self.global_keyprefix:
-            return functools.partial(
-                PrefixedStrictRedis,
-                global_keyprefix=self.global_keyprefix,
-            )
-
-        return redis.cluster.RedisCluster
+        return functools.partial(
+            PrefixedStrictRedis,
+            global_keyprefix=self.global_keyprefix,
+        )
 
     @cached_property
     def subclient(self):
@@ -820,6 +845,7 @@ class Transport(RedisTransport):
 
     driver_type = 'rediscluster'
     driver_name = 'rediscluster'
+    supports_batch_publish = False
 
     # Bootstrap / topology failures surface as RedisClusterException.
     connection_errors = RedisTransport.connection_errors + (
@@ -834,27 +860,7 @@ class Transport(RedisTransport):
         cycle = self.cycle
 
         def _on_disconnect(conn):
-            # Cluster registers ``(channel, client, conn, type)`` tuples;
-            # the standalone handler unpacks three values.
-            try:
-                cycle._discard_paused_connection(conn)
-            except Exception:
-                pass
-            disconnected = set()
-            for key in list(cycle._chan_to_sock):
-                if len(key) == 4:
-                    channel, _client, registered_conn, event_type = key
-                    if registered_conn is conn:
-                        del cycle._chan_to_sock[key]
-                        disconnected.add((channel, registered_conn, event_type))
-                else:
-                    channel, client, event_type = key
-                    if getattr(client, 'connection', None) is conn:
-                        del cycle._chan_to_sock[key]
-                        disconnected.add((channel, event_type))
-            for fd, mapped in list(cycle._fd_to_chan.items()):
-                if mapped in disconnected:
-                    loop.remove(fd)
-                    del cycle._fd_to_chan[fd]
+            for fd in cycle._forget_connection(conn):
+                loop.remove(fd)
 
         cycle._on_connection_disconnect = _on_disconnect
