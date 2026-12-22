@@ -92,6 +92,7 @@ def test_priority_cycle():
 
 def test_sorted_cycle():
     it = cycle_by_name('sorted')(['B', 'C', 'A'])
+    assert it.consume(2) == ['A', 'B']
     assert it.consume(3) == ['A', 'B', 'C']
     it.rotate('B')
     assert it.consume(3) == ['A', 'B', 'C']
