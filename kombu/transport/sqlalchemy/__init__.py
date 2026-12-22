@@ -53,6 +53,7 @@ Moreover parameters of :func:`sqlalchemy.create_engine()` function can be passed
 """
 from __future__ import annotations
 
+import os
 import threading
 from json import dumps, loads
 from queue import Empty
@@ -83,10 +84,42 @@ __version__ = '.'.join(map(str, VERSION))
 _MUTEX = threading.RLock()
 
 
+def _after_fork_in_child():
+    """Stop a forked child from using its parent's database connections.
+
+    The child inherits the cached engines and their connection pools, so
+    without this it would check out, and corrupt, connections that the
+    parent is still using. ``dispose(close=False)`` gives each engine a new
+    pool without touching the parent's connections, as SQLAlchemy recommends
+    for :func:`os.fork`.
+    """
+    global _MUTEX
+    # Another thread of the parent may have held the lock during the fork.
+    _MUTEX = threading.RLock()
+    for engine, _ in Channel._engines.values():
+        engine.dispose(close=False)
+
+
+def _forget_parent_connection(session):
+    """Let go of the parent's connection held by an inherited session.
+
+    Closing the session, or letting the garbage collector clean it up,
+    would roll back and return its connection over the parent's socket.
+    Unhook the DBAPI connection first, as SQLAlchemy's recipe for
+    :func:`os.fork` does, so that nothing is sent on it.
+    """
+    if not session.in_transaction():
+        return
+    proxy = session.connection().connection
+    proxy._connection_record.dbapi_connection = None
+    proxy.dbapi_connection = None
+
+
 class Channel(virtual.Channel):
     """The channel class."""
 
     _session = None
+    _session_pid = None
     _engines = {}   # engine cache
 
     def __init__(self, connection, **kwargs):
@@ -137,9 +170,15 @@ class Channel(virtual.Channel):
 
     @property
     def session(self):
+        if self._session is not None and self._session_pid != os.getpid():
+            # Inherited across fork(): the session may hold a connection
+            # that belongs to the parent.
+            _forget_parent_connection(self._session)
+            self._session = None
         if self._session is None:
             _, Session = self._open()
             self._session = Session()
+            self._session_pid = os.getpid()
         return self._session
 
     def _get_or_create(self, queue):
@@ -255,6 +294,10 @@ class Channel(virtual.Channel):
             MessageBase,
             {'__tablename__': self.message_tablename}
         )
+
+
+if hasattr(os, 'register_at_fork'):  # pragma: no branch
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 class Transport(virtual.Transport):

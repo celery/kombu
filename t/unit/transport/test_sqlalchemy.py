@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import gc
+import os
 import sqlite3
 from base64 import b64decode
 from contextlib import contextmanager, suppress
@@ -277,5 +279,189 @@ class test_SqlAlchemy:
             ]
             for column in columns:
                 assert column.type.compile(dialect=dialect) == expected
+        finally:
+            conn.release()
+
+
+class test_SqlAlchemy_fork:
+
+    def test_after_fork_disposes_engines_without_closing(self):
+        from kombu.transport import sqlalchemy
+
+        engines = {'a': (Mock(), Mock()), 'b': (Mock(), Mock())}
+        with patch.dict(sqlalchemy.Channel._engines, engines, clear=True):
+            sqlalchemy._after_fork_in_child()
+        for engine, _ in engines.values():
+            engine.dispose.assert_called_once_with(close=False)
+
+    def test_after_fork_replaces_mutex(self):
+        from kombu.transport import sqlalchemy
+
+        old = sqlalchemy._MUTEX
+        try:
+            with patch.dict(sqlalchemy.Channel._engines, clear=True):
+                sqlalchemy._after_fork_in_child()
+            assert sqlalchemy._MUTEX is not old
+        finally:
+            sqlalchemy._MUTEX = old
+
+    @pytest.mark.skipif(not hasattr(os, 'fork'), reason='needs os.fork')
+    def test_forked_child_does_not_share_parent_connections(self, tmp_path):
+        from sqlalchemy import event
+
+        url = f'sqla+sqlite:///{tmp_path / "broker.sqlite"}'
+        conn = Connection(url)
+        try:
+            queue = conn.SimpleQueue('fork')
+            queue.put('from-parent')
+            engine, _ = conn.default_channel._engines[conn.hostname]
+            # Record which process opened each database connection,
+            # including the one the parent has already pooled.
+            event.listen(
+                engine, 'connect',
+                lambda _, record: record.info.setdefault('pid', os.getpid()),
+            )
+            with engine.connect() as c:
+                c.connection.info.setdefault('pid', os.getpid())
+
+            read_fd, write_fd = os.pipe()
+            pid = os.fork()
+            if pid == 0:  # pragma: no cover - runs in the child
+                status = 1
+                try:
+                    os.close(read_fd)
+                    child_conn = Connection(url)
+                    child_conn.SimpleQueue('fork').put('from-child')
+                    child_engine, _ = (
+                        child_conn.default_channel._engines[
+                            child_conn.hostname])
+                    with child_engine.connect() as c:
+                        owner = c.connection.info['pid']
+                    os.write(write_fd, str(owner).encode())
+                    status = 0
+                finally:
+                    os._exit(status)
+            os.close(write_fd)
+            with os.fdopen(read_fd) as reader:
+                owner = int(reader.read() or 0)
+            _, status = os.waitpid(pid, 0)
+            assert os.waitstatus_to_exitcode(status) == 0
+            assert owner == pid
+
+            # The parent's own connection still works after the child exits.
+            bodies = {queue.get(timeout=1).payload for _ in range(2)}
+            assert bodies == {'from-parent', 'from-child'}
+            queue.close()
+        finally:
+            conn.release()
+
+    @pytest.mark.skipif(not hasattr(os, 'fork'), reason='needs os.fork')
+    def test_inherited_channel_drops_session_from_parent(self, tmp_path):
+        from sqlalchemy import event
+
+        conn = Connection(f'sqla+sqlite:///{tmp_path / "broker.sqlite"}')
+        try:
+            channel = conn.default_channel
+            queue = conn.SimpleQueue('fork')
+            queue.put('from-parent')
+            engine, _ = channel._engines[conn.hostname]
+            event.listen(
+                engine, 'connect',
+                lambda _, record: record.info.setdefault('pid', os.getpid()),
+            )
+            with engine.connect() as c:
+                c.connection.info.setdefault('pid', os.getpid())
+            parent = os.getpid()
+            # Resets (rollbacks) the child sends on the parent's connection.
+            resets_on_parent = []
+            event.listen(
+                engine, 'reset',
+                lambda dbapi, record, reset_state:
+                resets_on_parent.append(dbapi)
+                if record.info.get('pid') == parent else None,
+            )
+            # qsize() leaves the session in a transaction, holding a
+            # connection checked out of the pool when the fork happens.
+            assert queue.qsize() == 1
+
+            read_fd, write_fd = os.pipe()
+            pid = os.fork()
+            if pid == 0:  # pragma: no cover - runs in the child
+                status = 1
+                try:
+                    os.close(read_fd)
+                    # Reuse the channel inherited from the parent.
+                    owner = channel.session.connection().connection.info[
+                        'pid']
+                    gc.collect()
+                    os.write(write_fd,
+                             f'{owner} {len(resets_on_parent)}'.encode())
+                    status = 0
+                finally:
+                    os._exit(status)
+            os.close(write_fd)
+            with os.fdopen(read_fd) as reader:
+                owner, resets = map(int, (reader.read() or '0 -1').split())
+            _, status = os.waitpid(pid, 0)
+            assert os.waitstatus_to_exitcode(status) == 0
+            assert owner == pid
+            # Nothing was rolled back over the parent's connection when the
+            # child let go of the inherited session.
+            assert resets == 0
+
+            # The parent's session and connection still work.
+            assert queue.get(timeout=1).payload == 'from-parent'
+            queue.close()
+        finally:
+            conn.release()
+
+    def test_session_from_other_process_is_replaced(self, tmp_path):
+        # In-process version of the fork test above, so that coverage sees
+        # the code that otherwise only runs in the forked child.
+        conn = Connection(f'sqla+sqlite:///{tmp_path / "broker.sqlite"}')
+        try:
+            channel = conn.default_channel
+            queue = conn.SimpleQueue('fork')
+            queue.put('message')
+            assert queue.qsize() == 1  # leaves a transaction open
+            inherited = channel.session
+            assert inherited.in_transaction()
+            proxy = inherited.connection().connection
+            record = proxy._connection_record
+            dbapi_connection = proxy.dbapi_connection
+
+            with patch('kombu.transport.sqlalchemy.os.getpid',
+                       return_value=os.getpid() + 1):
+                session = channel.session
+                assert session is not inherited
+                assert channel.session is session
+                session.close()
+                channel._session = None
+
+            # Unhooked, so cleaning up the old session sends nothing on it.
+            assert proxy.dbapi_connection is None
+            assert record.dbapi_connection is None
+            dbapi_connection.close()
+            queue.close()
+        finally:
+            conn.release()
+
+    def test_session_without_transaction_is_replaced(self, tmp_path):
+        conn = Connection(f'sqla+sqlite:///{tmp_path / "broker.sqlite"}')
+        try:
+            channel = conn.default_channel
+            conn.SimpleQueue('fork').put('message')  # commits
+            inherited = channel.session
+            assert not inherited.in_transaction()
+
+            with patch('kombu.transport.sqlalchemy.os.getpid',
+                       return_value=os.getpid() + 1):
+                session = channel.session
+                assert session is not inherited
+                session.close()
+                channel._session = None
+
+            # Nothing checked a connection out to unhook it.
+            assert not inherited.in_transaction()
         finally:
             conn.release()
