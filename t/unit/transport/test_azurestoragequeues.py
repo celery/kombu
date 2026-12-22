@@ -111,3 +111,68 @@ def test_queue_name_cache_is_not_shared_across_connections():
 
     service_b = services['https://account-b.queue.core.windows.net/']
     service_b.create_queue.assert_called_once_with('orders')
+
+
+def test_delete_applies_queue_name_prefix():
+    service = MagicMock()
+    service.list_queues.return_value = []
+    queue_client = MagicMock()
+    queue_client.queue_name = 'prod-orders'
+    service.create_queue.return_value = queue_client
+
+    conn = Connection(
+        URL_CREDS,
+        transport=azurestoragequeues.Transport,
+        transport_options={'queue_name_prefix': 'prod_'},
+    )
+    with patch(
+        'kombu.transport.azurestoragequeues.QueueServiceClient',
+        return_value=service,
+    ):
+        channel = conn.channel()
+        channel._put('orders', {'body': 'hello'})
+        assert 'prod-orders' in channel._queue_name_cache
+
+        channel._delete('orders')
+
+    service.delete_queue.assert_called_once_with('prod-orders')
+    assert 'prod-orders' not in channel._queue_name_cache
+
+
+def test_purge_does_not_double_prefix_queue_name():
+    queues = {}
+    service = MagicMock()
+    service.list_queues.return_value = []
+
+    def create_queue(name):
+        q = MagicMock(name=name)
+        q.queue_name = name
+        props = MagicMock(name=f'{name}-props')
+        props.name = name
+        props.approximate_message_count = 3 if name == 'prod-orders' else 0
+        q.get_queue_properties.return_value = props
+        queues[name] = q
+        return q
+
+    def get_queue_client(queue):
+        name = queue.name if hasattr(queue, 'name') else queue
+        return queues[name]
+
+    service.create_queue.side_effect = create_queue
+    service.get_queue_client.side_effect = get_queue_client
+
+    conn = Connection(
+        URL_CREDS,
+        transport=azurestoragequeues.Transport,
+        transport_options={'queue_name_prefix': 'prod-'},
+    )
+    with patch(
+        'kombu.transport.azurestoragequeues.QueueServiceClient',
+        return_value=service,
+    ):
+        channel = conn.channel()
+        purged = channel._purge('orders')
+
+    assert purged == 3
+    assert list(queues) == ['prod-orders']
+    queues['prod-orders'].clear_messages.assert_called_once_with()
