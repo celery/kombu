@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import sys
 import zlib
 
@@ -73,8 +74,19 @@ def decompress(body, content_type):
     return get_decoder(content_type)(body)
 
 
+def _decompress_gzip_or_zlib(body):
+    """Decompress a body labelled ``application/x-gzip``.
+
+    Kombu sends zlib data under this content type, while other
+    producers send real gzip, so both formats are accepted.
+    """
+    if body[:2] == b'\x1f\x8b':  # gzip magic number, never valid zlib
+        return gzip.decompress(body)
+    return zlib.decompress(body)
+
+
 register(zlib.compress,
-         zlib.decompress,
+         _decompress_gzip_or_zlib,
          'application/x-gzip', aliases=['gzip', 'zlib'])
 
 try:
