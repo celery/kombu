@@ -219,6 +219,70 @@ class test_PoolGroup:
 
         pools.set_limit(pools.get_limit())
 
+    def test_set_limit_error_preserves_global_limit_and_allows_retry(self):
+        prev = pools.get_limit()
+        pools.reset()
+        try:
+            pools.set_limit(5)
+            pool = pools.connections[Connection('memory://')]
+            with pool.acquire():
+                with pytest.raises(RuntimeError):
+                    pools.set_limit(3)
+                assert pools.get_limit() == 5
+                assert pool.limit == 5
+
+                pools.set_limit(3, force=True)
+                assert pools.get_limit() == 3
+                assert pool.limit == 3
+        finally:
+            pools.reset()
+            pools.set_limit(prev)
+
+    def test_set_limit_force_shrinks_in_use_pool(self):
+        prev = pools.get_limit()
+        pools.reset()
+        try:
+            pools.set_limit(5)
+            pool = pools.connections[Connection('memory://')]
+            with pool.acquire():
+                pools.set_limit(3, force=True)
+                assert pools.get_limit() == 3
+                assert pool.limit == 3
+                assert not pool._dirty
+        finally:
+            pools.reset()
+            pools.set_limit(prev)
+
+    def test_set_limit_ignore_errors_shrinks_in_use_pool_without_reset(self):
+        prev = pools.get_limit()
+        pools.reset()
+        try:
+            pools.set_limit(5)
+            pool = pools.connections[Connection('memory://')]
+            with pool.acquire() as conn:
+                pools.set_limit(3, ignore_errors=True)
+                assert pools.get_limit() == 3
+                assert pool.limit == 3
+                assert conn in pool._dirty
+        finally:
+            pools.reset()
+            pools.set_limit(prev)
+
+    def test_set_limit_reset_after_resets_pools(self):
+        prev = pools.get_limit()
+        pools.reset()
+        try:
+            pools.set_limit(5)
+            pool = pools.connections[Connection('memory://')]
+            with pool.acquire():
+                pools.set_limit(8, reset_after=True)
+                assert pools.get_limit() == 8
+                assert pool.limit == 8
+                assert not pool._dirty
+        finally:
+            pools.reset()
+            pools.set_limit(prev)
+
     def test_remove_limit(self):
         conn = Connection('memory://')
         pool = pools.connections[conn]
