@@ -12,7 +12,7 @@ from amqp.exceptions import RecoverableConnectionError
 
 from kombu import Connection, Consumer, Exchange, Producer, Queue
 from kombu.exceptions import MessageStateError, OperationalError
-from kombu.transport import memory, virtual
+from kombu.transport import memory, pyamqp, virtual
 from kombu.utils import json
 from kombu.utils.functional import ChannelPromise
 from t.mocks import Transport
@@ -273,6 +273,41 @@ class test_Producer:
         p.publish('hello', exchange=Exchange('foo'), reply_to=Queue('foo'))
         properties = p._channel.prepare_message.call_args[0][5]
         assert properties['reply_to'] == 'foo'
+
+    def test_publish_with_reply_to_resolves_before_prepare_message(self):
+        seen_at_prepare = []
+        sent = []
+        chan = Mock(spec=pyamqp.Channel)
+        chan.connection.client.declared_entities = set()
+        chan.queue_declare.return_value = amqp.protocol.queue_declare_ok_t(
+            'amq.gen-reply', 0, 0,
+        )
+
+        def prepare(body, priority=None, content_type=None,
+                    content_encoding=None, headers=None, properties=None):
+            seen_at_prepare.append(dict(properties or {}))
+            return pyamqp.Channel.prepare_message(
+                chan, body, priority, content_type,
+                content_encoding, headers, properties,
+            )
+
+        chan.prepare_message.side_effect = prepare
+        chan.basic_publish.side_effect = lambda msg, **kw: sent.append(msg)
+
+        p = Producer(chan, auto_declare=False)
+
+        p.publish('named', exchange=Exchange('foo'), reply_to=Queue('my-reply'))
+        assert sent[-1].properties['reply_to'] == 'my-reply'
+        assert isinstance(sent[-1]._serialize_properties(), bytes)
+        assert seen_at_prepare[-1]['reply_to'] == 'my-reply'
+
+        reply = Queue('', channel=chan, exclusive=True, auto_delete=True)
+        p.publish('autogen', exchange=Exchange(''), routing_key='rpc',
+                  declare=[reply], reply_to=reply)
+        assert reply.name == 'amq.gen-reply'
+        assert sent[-1].properties['reply_to'] == 'amq.gen-reply'
+        assert isinstance(sent[-1]._serialize_properties(), bytes)
+        assert seen_at_prepare[-1]['reply_to'] == 'amq.gen-reply'
 
     def test_set_on_return(self):
         chan = Mock()
