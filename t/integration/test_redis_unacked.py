@@ -35,7 +35,13 @@ from kombu.asynchronous.hub import Hub
 from kombu.transport.redis import POP_UNACKED, Transport
 from kombu.utils.json import dumps, loads
 
-pytestmark = pytest.mark.env('redis')
+pytestmark = [
+    pytest.mark.env('redis'),
+    pytest.mark.skipif(
+        os.environ.get('REDIS_CLUSTER', '').lower() in ('1', 'true', 'yes'),
+        reason='rediscluster:// pops with BRPOP, not with the pop script',
+    ),
+]
 
 HOST = os.environ.get('REDIS_HOST', 'localhost')
 PORT = int(os.environ.get('REDIS_6379_TCP', '6379'))
