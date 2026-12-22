@@ -6,14 +6,8 @@ import datetime
 
 from sqlalchemy import (BigInteger, Boolean, Column, DateTime, ForeignKey,
                         Index, Integer, Sequence, SmallInteger, String, Text)
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import declarative_base, declared_attr, relationship
 from sqlalchemy.schema import MetaData
-
-try:
-    from sqlalchemy.orm import declarative_base, declared_attr
-except ImportError:
-    # TODO: Remove this once we drop support for SQLAlchemy < 1.4.
-    from sqlalchemy.ext.declarative import declarative_base, declared_attr
 
 class_registry = {}
 metadata = MetaData()
