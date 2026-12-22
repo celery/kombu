@@ -337,8 +337,25 @@ class AsyncSQSConnection(AsyncAWSQueryConnection):
         return self.get_list(
             'ListDeadLetterSourceQueues', {'QueueUrl': queue.url},
             [('QueueUrl', AsyncQueue)],
-            callback=callback,
+            callback=transform(
+                self._on_dead_letter_source_queues_ready, callback,
+            ),
         )
+
+    def _on_dead_letter_source_queues_ready(self, queues):
+        if isinstance(queues, dict):
+            # _on_list_ready() hands us the parsed
+            # ListDeadLetterSourceQueues response, not the list of
+            # AsyncQueue objects the markers promise; turn the URLs
+            # into queues first. A timeout/5xx response arrives as []
+            # and stays []. Note the key is "queueUrls" with a lowercase
+            # q here, unlike ListQueues' "QueueUrls": that is what the
+            # botocore SQS model parses out of the wire response.
+            queues = [
+                AsyncQueue(self, url)
+                for url in queues.get("queueUrls", [])
+            ]
+        return queues
 
     def add_permission(self, queue, label, aws_account_id, action_name,
                        callback=None):

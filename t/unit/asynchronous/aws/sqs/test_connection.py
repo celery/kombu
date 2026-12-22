@@ -739,10 +739,72 @@ class test_AsyncSQSConnection(AWSCase):
     def test_get_dead_letter_source_queues(self):
         queue = Mock(name='queue')
         self.x.get_dead_letter_source_queues(queue, callback=self.callback)
+        self.x.get_list.assert_called()
+        on_ready = self.x.get_list.call_args[1]['callback']
+        on_ready({
+            'queueUrls': [
+                'https://sqs.us-east-1.amazonaws.com/123/bar',
+                'https://sqs.us-east-1.amazonaws.com/123/foo',
+            ],
+        })
+        received = self.callback.call_args[0][0]
+        assert [q.url for q in received] == [
+            'https://sqs.us-east-1.amazonaws.com/123/bar',
+            'https://sqs.us-east-1.amazonaws.com/123/foo',
+        ]
+        assert all(isinstance(q, AsyncQueue) for q in received)
+        assert all(q.connection is self.x for q in received)
+
         self.x.get_list.assert_called_with(
             'ListDeadLetterSourceQueues', {'QueueUrl': queue.url},
-            [('QueueUrl', AsyncQueue)], callback=self.callback,
+            [('QueueUrl', AsyncQueue)], callback=on_ready,
         )
+
+    def test_on_dead_letter_source_queues_ready(self):
+        # _on_list_ready() hands over the botocore-parsed dict
+        # ({"queueUrls": [...]}), not a list of queue objects; the
+        # adapter must turn the URLs into AsyncQueue objects.
+        parsed = {
+            'queueUrls': [
+                'https://sqs.us-east-1.amazonaws.com/123/bar',
+                'https://sqs.us-east-1.amazonaws.com/123/foo',
+            ],
+        }
+        queues = self.x._on_dead_letter_source_queues_ready(parsed)
+        assert isinstance(queues, list)
+        assert [q.url for q in queues] == parsed['queueUrls']
+        assert all(isinstance(q, AsyncQueue) for q in queues)
+        assert all(q.connection is self.x for q in queues)
+
+        assert self.x._on_dead_letter_source_queues_ready({}) == []
+        assert self.x._on_dead_letter_source_queues_ready(
+            {'queueUrls': []}) == []
+        # Timeout/5xx path: _on_list_ready() returns [].
+        assert self.x._on_dead_letter_source_queues_ready([]) == []
+
+    def test_get_dead_letter_source_queues__through_on_list_ready(self):
+        # End-to-end: a real HTTP 200 ListDeadLetterSourceQueues body
+        # flows through _on_list_ready() into
+        # _on_dead_letter_source_queues_ready() and returns the list of
+        # queues instead of the raw parsed dict.
+        response = Mock(status=200)
+        response.response.status_code = 200
+        response.response.headers = {
+            'Content-Type': 'application/x-amz-json-1.0',
+        }
+        response.response.content = json.dumps({
+            'queueUrls': [
+                'https://sqs.us-east-1.amazonaws.com/123/bar',
+                'https://sqs.us-east-1.amazonaws.com/123/foo',
+            ],
+        }).encode()
+        parsed = self.x._on_list_ready(
+            self.x, [('QueueUrl', AsyncQueue)],
+            'ListDeadLetterSourceQueues', response,
+        )
+        queues = self.x._on_dead_letter_source_queues_ready(parsed)
+        assert [q.url for q in queues] == parsed['queueUrls']
+        assert all(isinstance(q, AsyncQueue) for q in queues)
 
     def test_add_permission(self):
         queue = Mock(name='queue')
