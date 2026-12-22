@@ -801,29 +801,37 @@ class Connection:
                          self.password, self.virtual_host, self.port,
                          repr(self.transport_options))
 
-    def as_uri(self, include_password=False, mask='**',
-               getfields=itemgetter('port', 'userid', 'password',
-                                    'virtual_host', 'transport')) -> str:
-        """Convert connection parameters to URL form."""
-        hostname = self.hostname or 'localhost'
+    def _as_uri_for(self, hostname_or_url, include_password=False, mask='**',
+                    getfields=itemgetter('port', 'userid', 'password',
+                                         'virtual_host', 'transport')) -> str:
+        """Convert a single hostname/URL to URL form."""
+        hostname = hostname_or_url or 'localhost'
+        if '://' in hostname and not self.uri_prefix:
+            # A full alternate URL: keep it as-is, masking the password
+            # unless it was explicitly requested. (With a uri_prefix the
+            # hostname may itself contain "://" after the prefix was
+            # split off, e.g. "redis+socket:///...", and must go through
+            # the transport handling below instead.)
+            if not include_password:
+                hostname = maybe_sanitize_url(hostname)
+            return hostname
         if self.transport.can_parse_url:
-            connection_as_uri = self.hostname
             try:
                 return self.transport.as_uri(
-                    connection_as_uri, include_password, mask)
+                    hostname_or_url, include_password, mask)
             except NotImplementedError:
                 pass
 
             if self.uri_prefix:
-                connection_as_uri = f'{self.uri_prefix}+{hostname}'
+                hostname = f'{self.uri_prefix}+{hostname}'
             if not include_password:
-                connection_as_uri = maybe_sanitize_url(connection_as_uri)
-            return connection_as_uri
+                hostname = maybe_sanitize_url(hostname)
+            return hostname
         if self.uri_prefix:
-            connection_as_uri = f'{self.uri_prefix}+{hostname}'
+            uri = f'{self.uri_prefix}+{hostname}'
             if not include_password:
-                connection_as_uri = maybe_sanitize_url(connection_as_uri)
-            return connection_as_uri
+                uri = maybe_sanitize_url(uri)
+            return uri
         fields = self.info()
         port, userid, password, vhost, transport = getfields(fields)
         if not include_password:
@@ -835,6 +843,54 @@ class Connection:
             transport, hostname, port, userid, password, quote(vhost),
             sanitize=not include_password, mask=mask,
         )
+
+    def as_uri(self, include_password=False, mask='**',
+               getfields=itemgetter('port', 'userid', 'password',
+                                    'virtual_host', 'transport')) -> str:
+        """Convert connection parameters to URL form.
+
+        When the connection was created with multiple URLs (failover
+        brokers, or several Redis sentinels), all of them are included,
+        separated by ``;`` (#2248).
+        """
+        uri = self._as_uri_for(
+            self.hostname, include_password, mask, getfields)
+        alternates = []
+        # Alt entries can themselves be ';'-separated strings (when the
+        # connection was built from a list containing such a string), and
+        # can contain empty entries from a trailing ';'. Flatten and skip
+        # empties so only real URLs/hostnames are rendered.
+        alt_pieces = []
+        for alt in self.alt or []:
+            if isinstance(alt, str):
+                alt_pieces.extend(
+                    piece for piece in alt.split(';') if piece)
+            else:
+                alt_pieces.append(alt)
+        for alt in alt_pieces:
+            alt_uri = self._as_uri_for(
+                alt, include_password, mask, getfields)
+            if not alt_uri or alt_uri == uri or alt_uri in alternates:
+                continue
+            # The primary URL is also present in alt (as its first entry)
+            # when the connection was built from a ';'-separated string or
+            # a list. Its rendered form can differ from the primary uri
+            # above (explicit vs default port, masked empty password),
+            # so compare the parsed parts as well.
+            parsed_alt = urlparse(alt_uri)
+            parsed_uri = urlparse(uri)
+            alt_port = parsed_alt.port
+            if alt_port is None and parsed_alt.hostname == parsed_uri.hostname:
+                alt_port = parsed_uri.port
+            if (parsed_alt.scheme, parsed_alt.hostname, alt_port,
+                    parsed_alt.path.strip('/')) == (
+                        parsed_uri.scheme, parsed_uri.hostname,
+                        parsed_uri.port, parsed_uri.path.strip('/')):
+                continue
+            alternates.append(alt_uri)
+        if alternates:
+            uri = ';'.join([uri] + alternates)
+        return uri
 
     def Pool(self, limit=None, **kwargs):
         """Pool of connections.
