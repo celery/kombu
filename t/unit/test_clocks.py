@@ -55,6 +55,23 @@ class test_LamportClock:
         assert c.sort_heap([m4, m5]) == m4
         assert c.sort_heap([m4, m5, m1]) == m4
 
+    def test_sort_heap_tie_includes_last_tied_event(self) -> None:
+        c = LamportClock()
+        pid_a = 'a.example.com:312'
+        pid_b = 'b.example.com:311'
+        pid_c = 'c.example.com:310'
+
+        assert c.sort_heap([(30, pid_b), (30, pid_a)]) == (30, pid_a)
+        assert c.sort_heap([(30, pid_c), (30, pid_b), (30, pid_a), (40, '0')]) == (
+            30,
+            pid_a,
+        )
+
+    def test_sort_heap_single_element(self) -> None:
+        c = LamportClock()
+        event = (1, 'a.example.com:312')
+        assert c.sort_heap([event]) == event
+
 
 class test_timetuple:
 

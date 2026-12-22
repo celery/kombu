@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from itertools import islice
 from operator import itemgetter
 from threading import Lock
 from typing import Any
@@ -138,14 +137,15 @@ class LamportClock:
 
         Will return the latest event.
         """
-        if h[0][0] == h[1][0]:
+        if len(h) > 1 and h[0][0] == h[1][0]:
+            first_clock = h[0][0]
             same = []
-            for PN in zip(h, islice(h, 1, None)):
-                if PN[0][0] != PN[1][0]:
-                    break  # Prev and Next's clocks differ
-                same.append(PN[0])
+            for event in h:
+                if event[0] != first_clock:
+                    break
+                same.append(event)
             # return first item sorted by process id
-            return sorted(same, key=lambda event: event[1])[0]
+            return min(same, key=lambda event: event[1])
         # clock values unique, return first item
         return h[0]
 
