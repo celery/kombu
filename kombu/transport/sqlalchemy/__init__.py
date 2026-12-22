@@ -135,6 +135,16 @@ class Channel(virtual.Channel):
 
         return self._engines[conninfo.hostname]
 
+    def close(self):
+        try:
+            super().close()
+        finally:
+            # Return the session's connection to the pool. Otherwise each
+            # reconnect leaks a connection until the pool is exhausted.
+            if self._session is not None:
+                self._session.close()
+                self._session = None
+
     @property
     def session(self):
         if self._session is None:
@@ -196,7 +206,13 @@ class Channel(virtual.Channel):
                 return loads(bytes_to_str(msg.payload))
             raise Empty()
         finally:
-            self.session.commit()
+            try:
+                self.session.commit()
+            except OperationalError:
+                # Without the rollback the session keeps the transaction,
+                # and on SQLite also the lock that blocks all writers.
+                self.session.rollback()
+                raise
 
     def _query_all(self, queue):
         obj = self._get_or_create(queue)
