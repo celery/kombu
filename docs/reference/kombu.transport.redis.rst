@@ -140,9 +140,8 @@
       command, sent only when no blocking pop is in flight;
     * the pub/sub ``LISTEN`` connection cannot process ``AUTH`` while
       subscribed under RESP2, so it is transparently reconnected (and
-      re-subscribed) to pick up the new credentials.  Under RESP3, redis-py
-      re-authenticates pub/sub connections itself and the transport leaves
-      them untouched.
+      re-subscribed) to pick up the new credentials.  The transport does the
+      same under RESP3.
 
     How often the flush runs is controlled by the ``reauth_check_interval``
     transport option (seconds, default ``10``):
