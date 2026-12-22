@@ -99,6 +99,7 @@ class SimpleBase:
 
     def close(self):
         self.consumer.cancel()
+        self._consuming = False
 
     def _receive(self, message_data, message):
         self.buffer.append(message)
