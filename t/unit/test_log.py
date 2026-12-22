@@ -4,8 +4,8 @@ import logging
 import sys
 from unittest.mock import ANY, Mock, patch
 
-from kombu.log import (Log, LogMixin, get_logger, get_loglevel, safeify_format,
-                       setup_logging)
+from kombu.log import (Log, LogMixin, get_logger, get_loglevel,
+                       naive_format_parts, safeify_format, setup_logging)
 
 
 class test_get_logger:
@@ -42,6 +42,36 @@ def test_safe_format():
 
     res = list(safeify_format(fmt, args))
     assert [x.strip('u') for x in res] == ["'frog'", 'foo', 'elephant']
+
+
+def test_safe_format_escaped_percent():
+    # '%%' is a literal percent and consumes no argument.
+    fmt = '100%% of %s done'
+    args = ['work']
+
+    res = list(safeify_format(fmt, args))
+    assert res == ['work']
+
+
+def test_safe_format_multiple_args():
+    # every argument must be passed through the safety filter,
+    # not only the first one (a format string starting with a
+    # conversion used to make all later arguments skip the filter).
+    fmt = '%r removed and %s added'
+    args = ['example.com', b'new-host']
+
+    res = list(safeify_format(fmt, args))
+    assert res == ["'example.com'", 'new-host']
+
+
+def test_naive_format_parts():
+    assert list(naive_format_parts('The %r jumped %x over the %s')) == \
+        ['r', 'x', 's']
+    assert list(naive_format_parts('%s did %s')) == ['s', 's']
+    assert list(naive_format_parts('100%% done')) == []
+    assert list(naive_format_parts('100%% of %s done')) == ['s']
+    assert list(naive_format_parts('%%s and %s')) == ['s']
+    assert list(naive_format_parts('%s trailing %%')) == ['s']
 
 
 class test_LogMixin:
@@ -110,6 +140,23 @@ class test_LogMixin:
             logging.DEBUG, 'Log - Host %s removed', ANY,
         )
         assert self.logger.log.call_args[0][2].strip('u') == "'example.com'"
+
+    def test_log_with_escaped_percent(self):
+        # used to raise IndexError because the escaped '%%' was
+        # counted as an argument position.
+        self.log.debug('100%% of %s done', 'work')
+        self.logger.log.assert_called_with(
+            logging.DEBUG, 'Log - 100%% of %s done', 'work',
+        )
+
+    def test_log_with_format_multiple_args(self):
+        # every argument is passed through the safety filter,
+        # not only the first one.
+        self.log.debug('%r removed and %s added', 'example.com', b'new')
+        self.logger.log.assert_called_with(
+            logging.DEBUG, 'Log - %s removed and %s added',
+            "'example.com'", 'new',
+        )
 
 
 class test_setup_logging:
