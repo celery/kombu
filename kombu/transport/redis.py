@@ -17,6 +17,12 @@ Valkey 7.2 and later. Redis 6.0 works on a best-effort basis for the
 5.7 series, but it no longer gets security fixes, so kombu logs an error
 when it connects to a server older than 6.2. Upgrade the server.
 
+Dragonfly 2.1 also works. Start it with
+``--default_lua_flags=allow-undeclared-keys``. The script that sweeps the
+overdue binding tables of queues with ``x-expires`` builds key names inside
+Lua, and without the flag Dragonfly rejects it with ``script tried accessing
+undeclared key``.
+
 Connection String
 =================
 Connection string has the following format:
