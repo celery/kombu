@@ -123,6 +123,34 @@ class test_JSONEncoder:
         # Check that there is no extra deserialization happening
         assert deserialized_value == {'now': now.isoformat()}
 
+    def test_register_type_str_subclass(self):
+        # #1895: a str subclass is serialized natively by the stdlib
+        # encoder, so the registered marker must still be applied.
+        class SafeStr(str):
+            pass
+
+        register_type(SafeStr, "safestr", str, SafeStr)
+        value = {'x': SafeStr("hello"), 'y': [SafeStr("world")]}
+        loaded_value = loads(dumps(value))
+        assert loaded_value == value
+        assert isinstance(loaded_value['x'], SafeStr)
+        assert isinstance(loaded_value['y'][0], SafeStr)
+
+    def test_register_type_subclass_beats_base(self):
+        # #1895: a subclass registration wins over the base class one,
+        # even when the base class was registered first.
+        class MyDateTime(datetime):
+            pass
+
+        register_type(
+            MyDateTime, "mydatetime",
+            lambda o: o.isoformat(), MyDateTime.fromisoformat,
+        )
+        value = {'t': MyDateTime(2024, 1, 2, 3, 4, 5)}
+        loaded_value = loads(dumps(value))
+        assert loaded_value == value
+        assert isinstance(loaded_value['t'], MyDateTime)
+
     def test_default(self):
         with pytest.raises(TypeError):
             dumps({'o': object()})

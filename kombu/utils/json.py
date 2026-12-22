@@ -19,8 +19,75 @@ except ImportError:
     pass
 
 
+def _best_match(o):
+    """Return the most specific registered encoder for ``o``, if any."""
+    best = None
+    mro = type(o).__mro__
+    for t, entry in _encoders.items():
+        if isinstance(o, t):
+            # A subclass registration beats a base class one (#1895),
+            # no matter which was registered first.
+            rank = mro.index(t) if t in mro else len(mro)
+            if best is None or rank < best[0]:
+                best = (rank, t, entry)
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
+# Types the stdlib encoder serializes natively without calling default(),
+# so registrations for their subclasses need help from _prepare().
+_NATIVE_TYPES = (str, int, float, bool, list, tuple, dict)
+
+
+def _prepare(o, _seen=None):
+    """Apply registered encoders to subclasses of native JSON types.
+
+    The stdlib encoder never calls default() for str, int, float, bool,
+    list, tuple or dict instances, so a type registered with
+    register_type() that subclasses one of them would otherwise be
+    serialized as the plain base type and lose its marker (#1895).
+    """
+    matched = _best_match(o)
+    if matched is not None:
+        t, (marker, encoder) = matched
+        if t not in _NATIVE_TYPES and issubclass(t, _NATIVE_TYPES):
+            encoded = encoder(o) if marker is None else _as(marker, encoder(o))
+            return o if encoded is o else _prepare(encoded, _seen)
+
+    if isinstance(o, dict):
+        _seen = _seen if _seen is not None else set()
+        if id(o) in _seen:
+            return o
+        _seen.add(id(o))
+        prepared = {k: _prepare(v, _seen) for k, v in o.items()}
+        _seen.discard(id(o))
+        return prepared
+    if isinstance(o, (list, tuple)):
+        _seen = _seen if _seen is not None else set()
+        if id(o) in _seen:
+            return o
+        _seen.add(id(o))
+        prepared = [_prepare(v, _seen) for v in o]
+        _seen.discard(id(o))
+        return tuple(prepared) if isinstance(o, tuple) else prepared
+    return o
+
+
+def _has_native_subclass_encoder():
+    return any(
+        t not in _NATIVE_TYPES and issubclass(t, _NATIVE_TYPES)
+        for t in _encoders
+    )
+
+
 class JSONEncoder(json.JSONEncoder):
     """Kombu custom json encoder."""
+
+    def iterencode(self, o, _one_shot=False):
+        if _has_native_subclass_encoder():
+            o = _prepare(o)
+        return super().iterencode(o, _one_shot)
 
     def default(self, o):
         reducer = getattr(o, "__json__", None)
@@ -30,11 +97,12 @@ class JSONEncoder(json.JSONEncoder):
         if isinstance(o, textual_types):
             return str(o)
 
-        for t, (marker, encoder) in _encoders.items():
-            if isinstance(o, t):
-                return (
-                    encoder(o) if marker is None else _as(marker, encoder(o))
-                )
+        matched = _best_match(o)
+        if matched is not None:
+            _, (marker, encoder) = matched
+            return (
+                encoder(o) if marker is None else _as(marker, encoder(o))
+            )
 
         # Bytes is slightly trickier, so we cannot put them directly
         # into _encoders, because we use two formats: bytes, and base64.
