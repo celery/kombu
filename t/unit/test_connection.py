@@ -5,6 +5,7 @@ import socket
 import threading
 import time
 from copy import copy, deepcopy
+from functools import partial
 from unittest.mock import Mock, patch
 
 import pytest
@@ -630,6 +631,24 @@ class test_Connection:
         ensured = self.conn.ensure(None, publish)
         with pytest.raises(_CustomError):
             ensured()
+
+    def test_ensure_callable_without_name(self):
+        # ``fun`` is documented to accept any callable, but partial objects
+        # and callable instances have no ``__name__`` attribute.
+        def publish(arg):
+            return f'published {arg}'
+
+        ensured = self.conn.ensure(None, partial(publish, 'foobar'))
+        assert ensured() == 'published foobar'
+        assert ensured.__name__ == 'partial(ensured)'
+
+        class Publish:
+            def __call__(self):
+                return 'published by instance'
+
+        ensured_instance = self.conn.ensure(None, Publish())
+        assert ensured_instance() == 'published by instance'
+        assert ensured_instance.__name__ == 'Publish(ensured)'
 
     def test_ensure_connection_failure(self):
         class _ConnectionError(Exception):

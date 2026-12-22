@@ -674,7 +674,7 @@ class Connection:
                         self._debug('ensure channel error: %r',
                                     exc, exc_info=1)
                         errback and errback(exc, 0)
-        _ensured.__name__ = f'{fun.__name__}(ensured)'
+        _ensured.__name__ = f'{getattr(fun, "__name__", type(fun).__name__)}(ensured)'
         _ensured.__doc__ = fun.__doc__
         _ensured.__module__ = fun.__module__
         return _ensured
