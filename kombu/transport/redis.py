@@ -1137,6 +1137,36 @@ class MultiChannelPoller:
             chan, type = chan_type
             chan._poll_error(type)
 
+    def _brpop_health_timeout(self, timeout):
+        """Cap poll timeout so ``maybe_check_brpop_health`` can run.
+
+        When ``drain_events()`` is called without a timeout (or with one
+        longer than ``brpop_timeout + health_check_interval``), blocking
+        pollers such as ``epoll`` and ``poll`` would otherwise wait forever
+        on a half-open BRPOP socket and never reach
+        :meth:`maybe_check_brpop_health`.
+        """
+        now = None
+        capped = timeout
+        for channel in self._channels:
+            if (not channel._in_poll
+                    or channel._brpop_sent_at is None
+                    or not channel.brpop_timeout
+                    or not channel.health_check_interval):
+                continue
+            if now is None:
+                now = monotonic()
+            remaining = max(
+                channel._brpop_sent_at
+                + channel.brpop_timeout
+                + channel.health_check_interval
+                - now,
+                0,
+            )
+            if capped is None or remaining < capped:
+                capped = remaining
+        return capped
+
     def get(self, callback, timeout=None):
         self._in_protected_read = True
         try:
@@ -1151,7 +1181,8 @@ class MultiChannelPoller:
                 sleep(min(timeout, 1) if timeout is not None else 1)
                 events = []
             else:
-                events = self._poll_and_handle(timeout)
+                poll_timeout = self._brpop_health_timeout(timeout)
+                events = self._poll_and_handle(poll_timeout)
                 if events is None:
                     return
             if not events:
