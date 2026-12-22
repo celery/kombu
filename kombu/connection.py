@@ -374,6 +374,11 @@ class Connection:
         required to make heartbeats work.  This should be called
         approximately every second.
 
+        If the connection is not currently established (for example
+        after :meth:`collect` or :meth:`release`), then this is a
+        noop operation: it must not establish a new connection that
+        nobody owns.
+
         If the current transport does not support heartbeats then
         this is a noop operation.
 
@@ -385,7 +390,9 @@ class Connection:
                 is called every 3 / 2 seconds, then the rate is 2.
                 This value is currently unused by any transports.
         """
-        return self.transport.heartbeat_check(self.connection, rate=rate)
+        if not self.connected:
+            return
+        return self.transport.heartbeat_check(self._connection, rate=rate)
 
     def drain_events(self, **kwargs):
         """Wait for a single event from the server.
