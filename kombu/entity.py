@@ -861,13 +861,24 @@ class Queue(MaybeChannelBound):
 
         e_arguments = options.get('exchange_arguments')
 
-        exchange = Exchange(options.get('exchange'),
-                            type=options.get('exchange_type'),
-                            delivery_mode=options.get('delivery_mode'),
-                            routing_key=options.get('routing_key'),
-                            durable=e_durable,
-                            auto_delete=e_auto_delete,
-                            arguments=e_arguments)
+        exchange = options.get('exchange')
+        if isinstance(exchange, Exchange):
+            # ``as_dict()`` without ``recurse`` dumps the exchange object
+            # itself: keep it, exactly like :class:`Queue` does.
+            pass
+        elif isinstance(exchange, dict):
+            # ``as_dict(recurse=True)`` dumps the exchange as a plain dict
+            # (e.g. after a trip through JSON): rebuild it from the dumped
+            # attributes.
+            exchange = Exchange(**exchange)
+        else:
+            exchange = Exchange(exchange,
+                                type=options.get('exchange_type'),
+                                delivery_mode=options.get('delivery_mode'),
+                                routing_key=options.get('routing_key'),
+                                durable=e_durable,
+                                auto_delete=e_auto_delete,
+                                arguments=e_arguments)
 
         # Forward every remaining Queue attribute (expires, message_ttl,
         # max_length, max_priority, ...) so that the options declared in
