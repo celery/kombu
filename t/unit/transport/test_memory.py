@@ -124,6 +124,18 @@ class test_MemoryTransport:
         self.q2(channel).purge()
         assert self.q2(channel).get() is None
 
+    def test_delete_queue_without_bindings(self):
+        channel = self.c.channel()
+        name = 'test_memory_delete_queue_without_bindings'
+        q = Queue(name, Exchange(''), name)(channel)
+        q.declare()
+        channel.basic_publish(channel.prepare_message('hello'), '', name)
+        assert channel._size(name) == 1
+
+        q.delete()
+
+        assert channel._size(name) == 0
+
     def test_purge_holds_queue_mutex(self):
         channel = self.c.channel()
         queue = channel._queue_for(self.q.name)

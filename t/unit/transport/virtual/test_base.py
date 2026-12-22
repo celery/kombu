@@ -327,6 +327,18 @@ class test_Channel:
         assert not c.state.has_binding(n, n, n)
         assert n in c.purged
 
+    def test_queue_delete__without_bindings(self,
+                                            n='test_queue_delete__without_bindings'):
+        class PurgeChannel(virtual.Channel):
+            purged = []
+
+            def _purge(self, queue):
+                self.purged.append(queue)
+
+        c = PurgeChannel(self.channel.connection)
+        c.queue_delete(n)
+        assert n in c.purged
+
     def test_queue_purge(self, n='test_queue_purge'):
 
         class PurgeChannel(virtual.Channel):
@@ -610,7 +622,18 @@ class test_Channel:
         c.queue_delete.assert_called_with('foo')
 
     def test_queue_delete_unknown_queue(self):
-        assert self.channel.queue_delete('xiwjqjwel') is None
+        class UnknownChannel(virtual.Channel):
+            purged = []
+
+            def _has_queue(self, queue, **kwargs):
+                return False
+
+            def _purge(self, queue):
+                self.purged.append(queue)
+
+        c = UnknownChannel(self.channel.connection)
+        assert c.queue_delete('xiwjqjwel') is None
+        assert c.purged == []
 
     def test_queue_declare_passive(self):
         has_queue = self.channel._has_queue = Mock()
