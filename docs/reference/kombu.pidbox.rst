@@ -35,7 +35,7 @@
 
         >>> connection = kombu.Connection()
         >>> state = {'beat': beat,
-                     'connection': connection}
+        ...            'connection': connection}
         >>> consumer = mailbox(connection).Node(hostname).listen()
         >>> try:
         ...     while True:
