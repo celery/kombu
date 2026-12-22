@@ -118,3 +118,32 @@ class test_QoS:
         channel._get_consumer.return_value.commit.assert_called_once_with(
             offsets=[TopicPartition('orders', 0, 6)]
         )
+
+
+class test_Channel:
+
+    def _channel(self, consumers):
+        channel = Channel.__new__(Channel)
+        channel._kafka_consumers = consumers
+        channel._kafka_producers = {}
+        channel._client = Mock()
+        return channel
+
+    def test_delete_before_the_first_read_does_not_raise(self):
+        # The cache is only filled by _get, so a queue that was declared and
+        # then deleted has no consumer yet (issue #2929).
+        channel = self._channel({})
+
+        channel._delete('orders')
+
+        channel._client.delete_topics.assert_called_once_with(['orders'])
+
+    def test_delete_closes_a_cached_consumer_and_drops_it(self):
+        consumer = Mock()
+        channel = self._channel({'orders': consumer})
+
+        channel._delete('orders')
+
+        consumer.close.assert_called_once_with()
+        assert 'orders' not in channel._kafka_consumers
+        channel._client.delete_topics.assert_called_once_with(['orders'])
