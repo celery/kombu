@@ -44,6 +44,8 @@ class SNS:
         self._topic_arn_cache: dict[str, str] = {}  # SNS topic name => Topic ARN
         self._exchange_topic_cache: dict[str, str] = {}  # Exchange name => SNS topic ARN
         self.sts_expiration: datetime | None = None  # Cached STS expiration time
+        # Exchange name => expiry of the STS credentials its client was created with
+        self._sts_expirations: dict[str, datetime] = {}
         self._lock = threading.Lock()
 
     def initialise_exchange(self, exchange_name: str) -> None:
@@ -263,7 +265,7 @@ class SNS:
         if self.channel.is_sts_token_refresh_required(
             name=exchange_name,
             client_map=self._predefined_clients,
-            expire_time=self.sts_expiration,
+            expire_time=self._sts_expirations.get(exchange_name),
         ):
             return self._create_boto_client_with_sts_session(
                 exchange_name, region=e.get("region", self.channel.region)
@@ -282,6 +284,7 @@ class SNS:
         # Handle STS token refresh
         sts_creds = self.channel.get_sts_credentials()
         self.sts_expiration = sts_creds["Expiration"]
+        self._sts_expirations[exchange_name] = sts_creds["Expiration"]
 
         # Get new client and return it
         c = self._predefined_clients[exchange_name] = self._create_boto_client(
