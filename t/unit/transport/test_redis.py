@@ -5010,7 +5010,8 @@ class test_MultiChannelPoller:
         conn = FakeConnection()
         pool = Mock()
         pool.get_connection.return_value = conn
-        pool.get_encoder.return_value = Encoder('utf-8', 'strict', False)
+        encoder = Encoder('utf-8', 'strict', False)
+        pool.get_encoder.return_value = encoder
         pubsub = redis_client.PubSub(pool)
 
         poller = self.Poller()
@@ -5019,14 +5020,18 @@ class test_MultiChannelPoller:
         sent.clear()
 
         assert pubsub.parse_response(block=False, timeout=0) is None
-        assert sent == [('PSUBSCRIBE', b'/0.celeryev/*')]
+        assert [(cmd, encoder.encode(pattern)) for cmd, pattern in sent] == [
+            ('PSUBSCRIBE', b'/0.celeryev/*'),
+        ]
 
         # A disconnect followed by a non-blocking read also reconnects
         # inside can_read() and must resubscribe via the same callback.
         sent.clear()
         conn.disconnect()
         assert pubsub.parse_response(block=False, timeout=0) is None
-        assert sent == [('PSUBSCRIBE', b'/0.celeryev/*')]
+        assert [(cmd, encoder.encode(pattern)) for cmd, pattern in sent] == [
+            ('PSUBSCRIBE', b'/0.celeryev/*'),
+        ]
 
     def create_get(self, events=None, queues=None, fanouts=None):
         _pr = [] if events is None else events
