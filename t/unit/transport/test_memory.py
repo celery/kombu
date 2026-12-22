@@ -174,6 +174,21 @@ class test_MemoryTransport:
         self.c.transport.cycle = Cycle()
         self.c.drain_events()
 
+    def test_delete_queue_without_bindings(self):
+        # A queue on the default exchange has no bindings, deleting it
+        # must still drop the queue and its messages.
+        chan = self.c.channel()
+        q = Queue('test_transport_memory_unbound', Exchange(''),
+                  'test_transport_memory_unbound')(chan)
+        q.declare()
+        Producer(chan).publish('x', routing_key=q.name)
+        assert chan._size(q.name) == 1
+
+        q.delete()
+
+        assert chan._size(q.name) == 0
+        assert q.get() is None
+
     def test_queue_for(self):
         chan = self.c.channel()
         chan.queues.clear()
