@@ -455,6 +455,44 @@ class test_Connection:
         assert c.transport_cls == 'redis'
         assert c.virtual_host == '/3'
 
+    def test_switch_keeps_connection_arguments_the_url_leaves_out(self):
+        c = Connection(
+            'amqp://a.example.com//;amqp://b.example.com//',
+            userid='bob', password='secret', port=5673,
+        )
+        c.maybe_switch_next()
+        assert c.hostname == 'b.example.com'
+        assert c.userid == 'bob'
+        assert c.password == 'secret'
+        assert c.port == 5673
+
+    def test_switch_keeps_callable_password(self):
+        def password():
+            return 'secret'
+
+        c = Connection(
+            'amqp://bob@a.example.com//;amqp://bob@b.example.com//',
+            password=password,
+        )
+        c.maybe_switch_next()
+        assert c.hostname == 'b.example.com'
+        assert c.password is password
+        assert c.as_uri(include_password=True) == (
+            'amqp://bob:secret@b.example.com:5672//'
+        )
+
+    def test_switch_url_parts_override_connection_arguments(self):
+        c = Connection(
+            'amqp://a.example.com//;amqp://alice:apw@b.example.com:5674/vh',
+            userid='bob', password='secret', port=5673,
+        )
+        c.maybe_switch_next()
+        assert c.hostname == 'b.example.com'
+        assert c.userid == 'alice'
+        assert c.password == 'apw'
+        assert c.port == 5674
+        assert c.virtual_host == 'vh'
+
     def test_maybe_switch_next_no_cycle(self):
         c = Connection('amqp://foo')
         c.maybe_switch_next()
