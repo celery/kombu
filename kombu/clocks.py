@@ -138,6 +138,8 @@ class LamportClock:
 
         Will return the latest event.
         """
+        if len(h) == 1:  # a single event is already the latest
+            return h[0]
         if h[0][0] == h[1][0]:
             same = []
             for PN in zip(h, islice(h, 1, None)):
