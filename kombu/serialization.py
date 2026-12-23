@@ -267,6 +267,10 @@ class SerializerRegistry:
                     not isinstance(data, str):
                 with _reraise_errors(DecodeError):
                     return _decode(data, content_encoding)
+        if (isinstance(data, (bytes, bytearray, memoryview)) and not data
+                and content_type not in self._decoders
+                and content_encoding not in SKIP_DECODE):
+            return ''
         return data
 
     def _for_untrusted_content(self, ctype, why):

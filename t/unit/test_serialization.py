@@ -109,6 +109,19 @@ class test_Serialization:
     def test_loads_when_data_is_None(self):
         loads(None, 'application/testS', 'utf-8')
 
+    @pytest.mark.parametrize('data', [b'', bytearray(), memoryview(b'')])
+    def test_loads_empty_text(self, data):
+        assert loads(data, 'text/plain', 'utf-8') == ''
+
+    @pytest.mark.parametrize('data,content_type,content_encoding', [
+        (b'', 'application/json', 'utf-8'),
+        (b'', 'application/data', 'binary'),
+        (None, 'text/plain', 'utf-8'),
+    ])
+    def test_loads_empty_data_unchanged(self, data, content_type,
+                                        content_encoding):
+        assert loads(data, content_type, content_encoding) is data
+
     def test_content_type_decoding(self):
         assert loads(
             unicode_string_as_utf8,
