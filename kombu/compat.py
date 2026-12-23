@@ -176,9 +176,10 @@ class Consumer(messaging.Consumer):
 
     def iterqueue(self, limit=None, infinite=False):
         for items_since_start in count():  # for infinity
+            if limit and items_since_start >= limit:
+                break
             item = self.fetch()
-            if (not infinite and item is None) or \
-                    (limit and items_since_start >= limit):
+            if not infinite and item is None:
                 break
             yield item
 

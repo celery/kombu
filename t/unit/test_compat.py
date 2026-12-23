@@ -263,6 +263,18 @@ class test_Consumer:
         assert list(c.iterqueue(limit=10)) == list(range(10))
         c.close()
 
+    def test_iterqueue_limit_leaves_remaining_messages(self):
+        n = 'test_iterqueue_limit'
+        with Connection('memory://') as connection:
+            c = compat.Consumer(connection, queue=n, exchange=n,
+                                routing_key='rkey')
+            p = compat.Publisher(connection, exchange=n, routing_key='rkey')
+            for i in range(5):
+                p.send(i)
+
+            assert [m.payload for m in c.iterqueue(limit=2)] == [0, 1]
+            assert [m.payload for m in c.iterqueue(limit=2)] == [2, 3]
+
 
 class test_ConsumerSet:
 
