@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from itertools import islice
 from unittest.mock import Mock, patch
 
 import pytest
@@ -154,6 +155,25 @@ class test_Timer:
         tref = Mock()
         t.cancel(tref)
         tref.cancel.assert_called_with()
+
+    def test_canceled_entries_do_not_pile_up(self):
+        t = Timer()
+        for _ in range(1000):
+            t.call_after(3600, Mock()).cancel()
+        assert len(t) <= 100
+
+    def test_purge_keeps_pending_entries_in_order(self):
+        t = Timer()
+        scheduler = iter(t)
+        pending = []
+        for i in range(500):
+            pending.append(t.call_at(500 - i, Mock()))
+            t.call_at(i, Mock()).cancel()
+        assert len(t) < 1000
+
+        fired = [entry for _, entry in islice(scheduler, 500)]
+        assert fired == pending[::-1]
+        assert next(scheduler) == (None, None)
 
 
 class test_without_tzdata:
