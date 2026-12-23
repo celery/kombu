@@ -197,6 +197,22 @@ class test_Producer:
         p.publish('hello', exchange=Exchange('foo'), delivery_mode='transient')
         assert p._channel.basic_publish.call_args[1]['exchange'] == 'foo'
 
+    def test_publish_to_anonymous_exchange(self):
+        with Connection('memory://') as connection:
+            channel = connection.channel()
+            events = Exchange('anon-events', type='direct')
+            bound = Queue('anon-bound', events, routing_key='anon-target',
+                          channel=channel)
+            target = Queue('anon-target', channel=channel)
+            bound.declare()
+            target.declare()
+            producer = Producer(channel, exchange=events)
+
+            producer.publish('hello', exchange='', routing_key='anon-target')
+
+            assert target.get(no_ack=True).payload == 'hello'
+            assert bound.get(no_ack=True) is None
+
     def test_publish_with_expiration(self):
         p = self.connection.Producer()
         p.channel = Mock()

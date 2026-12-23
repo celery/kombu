@@ -342,7 +342,7 @@ class Producer:
         compression = self.compression if compression is None else compression
 
         exchange_name, properties['delivery_mode'] = self._delivery_details(
-            exchange or self.exchange, delivery_mode,
+            self.exchange if exchange is None else exchange, delivery_mode,
         )
 
         if expiration is not None:
