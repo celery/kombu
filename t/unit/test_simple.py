@@ -38,6 +38,13 @@ class SimpleBase:
         with pytest.raises(q.Empty):
             q.get(timeout=0.1)
 
+    def test_produce__consume_empty_text(self):
+        q = self.Queue('test_produce__consume_empty_text', no_ack=True)
+
+        q.put('', content_type='text/plain', content_encoding='utf-8')
+
+        assert q.get(timeout=1).payload == ''
+
     def test_produce__basic_get(self):
         q = self.Queue('test_produce__basic_get', no_ack=True)
         q.put({'hello': 'SimpleSync'})

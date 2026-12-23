@@ -267,6 +267,19 @@ class SerializerRegistry:
                     not isinstance(data, str):
                 with _reraise_errors(DecodeError):
                     return _decode(data, content_encoding)
+
+        # The #74 guard keeps empty bodies away from registered decoders,
+        # but empty text bodies should still return str.
+        if isinstance(data, (bytes, bytearray, memoryview)) and not data \
+                and content_type not in self._decoders \
+                and content_encoding not in SKIP_DECODE:
+            try:
+                codec_info = codecs.lookup(content_encoding)
+            except LookupError:
+                pass
+            else:
+                if getattr(codec_info, '_is_text_encoding', True):
+                    return ''
         return data
 
     def _for_untrusted_content(self, ctype, why):
