@@ -36,6 +36,15 @@
 
     .. autofunction:: raw_encode
 
+    .. data:: pickle_protocol
+
+        The protocol used when encoding messages with the pickle serializer.
+
+    .. envvar:: PICKLE_PROTOCOL
+
+        Sets the initial value of :data:`pickle_protocol` when
+        :mod:`kombu.serialization` is imported. Defaults to ``4``.
+
     Registry
     --------
 
