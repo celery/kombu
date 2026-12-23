@@ -335,7 +335,7 @@ class Producer:
         """
         _publish = self._publish
 
-        declare = [] if declare is None else declare
+        declare = [] if declare is None else list(declare)
         headers = {} if headers is None else headers
         retry_policy = {} if retry_policy is None else retry_policy
         routing_key = self.routing_key if routing_key is None else routing_key

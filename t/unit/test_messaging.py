@@ -213,6 +213,28 @@ class test_Producer:
             assert target.get(no_ack=True).payload == 'hello'
             assert bound.get(no_ack=True) is None
 
+    def test_publish_declare_accepts_any_sequence(self):
+        with Connection('memory://') as connection:
+            channel = connection.channel()
+            exchange = Exchange('declare-tuple', type='direct')
+            queue = Queue('declare-tuple', exchange, routing_key='rk')
+            producer = Producer(channel, exchange=exchange)
+
+            producer.publish('hello', routing_key='rk', declare=(queue,))
+
+            assert queue(channel).get(no_ack=True).payload == 'hello'
+
+    def test_publish_does_not_modify_declare(self):
+        with Connection('memory://') as connection:
+            exchange = Exchange('declare-list', type='direct')
+            queue = Queue('declare-list', exchange, routing_key='rk')
+            producer = Producer(connection, exchange=exchange)
+            declare = [queue]
+
+            producer.publish('hello', routing_key='rk', declare=declare)
+
+            assert declare == [queue]
+
     def test_publish_with_expiration(self):
         p = self.connection.Producer()
         p.channel = Mock()
