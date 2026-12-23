@@ -157,6 +157,63 @@
     When no streaming credential provider is configured this machinery is a
     cheap no-op, so it is always safe to leave enabled.
 
+    Redis Sentinel: rolling upgrades from kombu < 5.4.0
+    ----------------------------------------------------
+    .. versionadded:: 5.7.0
+
+    kombu 5.4.0 changed the PUB/SUB topic that the Sentinel transport uses
+    for fanout exchanges: it now substitutes the database number into the
+    fanout prefix (``/0.celery.pidbox``), where earlier releases used the
+    literal prefix (``/{db}.celery.pidbox``).  Fanout is how Celery delivers
+    its control commands (``ping``, ``shutdown``, ``rate_limit``, Flower,
+    ...), so during a rolling upgrade workers on either side of that release
+    no longer see each other's broadcasts.
+
+    Set the ``sentinel_fanout_compat`` transport option on every upgraded
+    participant, workers as well as Flower or any other client sending
+    control commands, for the duration of the upgrade:
+
+    .. code-block:: python
+
+        app.conf.broker_transport_options = {
+            "master_name": "mymaster",
+            "sentinel_fanout_compat": True,
+        }
+
+    With the option enabled the channel publishes every fanout message to
+    both topics and subscribes to both, delivering a message that arrives
+    twice only once.  Remove the option once every participant runs a
+    release that understands the current topic; turning it off in a rolling
+    fashion is safe as well.  The option has no effect when ``fanout_prefix``
+    is set to a value without a ``{db}`` placeholder, because old and new
+    workers then already share the same topic.
+
+    Recording unacknowledged messages
+    ---------------------------------
+    .. versionchanged:: 5.7.1
+
+    A consumer takes a message from its queue and records it in ``unacked``
+    in the same step, with a Lua script. A consumer killed right after taking
+    a message no longer loses it: the message stays in ``unacked`` until the
+    ``visibility_timeout`` restores it. Earlier versions took the message with
+    ``BRPOP`` and recorded it with a second command, and a kill between the
+    two lost the message. A consumer that loses its connection before it
+    reads the reply also leaves the message in ``unacked``. ``basic_get``
+    records the message the same way, and consumers and ``basic_get`` calls
+    with ``no_ack`` record nothing.
+
+    A consumer whose queues are empty waits on a wake list per queue, the key
+    ``<queue>\x06\x16wake`` (with ``global_keyprefix`` in front, if set).
+    Publishing, batch publishing and restoring a message push a token to that
+    list, which holds at most one token, and deleting or purging the queue
+    removes it. The wake list expires with a queue that has ``x-expires``.
+
+    Upgrade publishers first. A consumer of this version still receives
+    messages from an older publisher, which pushes no token, but only once its
+    wait on the wake list times out, after up to ``brpop_timeout`` (1 second,
+    or the ``polling_interval`` transport option). Older consumers ignore the
+    wake lists.
+
     Queue arguments
     ---------------
     The following queue argument is supported. Pass it per-queue via

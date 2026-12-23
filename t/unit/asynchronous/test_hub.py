@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import errno
+import socket
+from concurrent.futures import ThreadPoolExecutor
+from queue import Empty
 from unittest.mock import ANY, Mock, call, patch
 
 import pytest
@@ -160,10 +163,10 @@ class test_Hub:
         self.hub.close()
 
     def test_reset(self):
-        self.hub.close = Mock(name='close')
+        self.hub._close = Mock(name='_close')
         self.hub._create_poller = Mock(name='_create_poller')
         self.hub.reset()
-        self.hub.close.assert_called_with()
+        self.hub._close.assert_called_with()
         self.hub._create_poller.assert_called_with()
 
     def test__close_poller__no_poller(self):
@@ -369,6 +372,51 @@ class test_Hub:
         self.hub.add(2, Mock(), WRITE, consolidate=True)
         assert 2 in self.hub.consolidate
         assert self.hub.writers[2] is None
+
+    def test_add_merges_reader_and_writer_flags(self):
+        poller = self.hub.poller = Mock(name='hub.poller')
+        read_cb = Mock(name='read_cb')
+        write_cb = Mock(name='write_cb')
+
+        self.hub.add(5, read_cb, READ | ERR)
+        self.hub.add(5, write_cb, WRITE)
+
+        poller.register.assert_has_calls([
+            call(5, READ | ERR),
+            call(5, READ | ERR | WRITE),
+        ])
+        assert self.hub.readers[5] == (read_cb, ())
+        assert self.hub.writers[5] == (write_cb, ())
+
+    def test_add_merges_writer_and_reader_flags(self):
+        poller = self.hub.poller = Mock(name='hub.poller')
+        read_cb = Mock(name='read_cb')
+        write_cb = Mock(name='write_cb')
+
+        self.hub.add(5, write_cb, WRITE)
+        self.hub.add(5, read_cb, READ | ERR)
+
+        poller.register.assert_has_calls([
+            call(5, WRITE),
+            call(5, READ | ERR | WRITE),
+        ])
+        assert self.hub.readers[5] == (read_cb, ())
+        assert self.hub.writers[5] == (write_cb, ())
+
+    def test_add_merges_reader_with_plain_read_flag(self):
+        poller = self.hub.poller = Mock(name='hub.poller')
+        read_cb = Mock(name='read_cb')
+        write_cb = Mock(name='write_cb')
+
+        self.hub.add(5, read_cb, READ)
+        self.hub.add(5, write_cb, WRITE)
+
+        poller.register.assert_has_calls([
+            call(5, READ),
+            call(5, READ | ERR | WRITE),
+        ])
+        assert self.hub.readers[5] == (read_cb, ())
+        assert self.hub.writers[5] == (write_cb, ())
 
     @patch('kombu.asynchronous.hub.logger')
     def test_on_callback_error(self, logger):
@@ -576,6 +624,144 @@ class test_Hub:
             call.poller.poll(ANY),
         ])
 
+    def _mock_poller(self):
+        # Install the mock before registering callbacks, so no fake fd
+        # reaches the real poller (epoll rejects some fds with EPERM).
+        self.hub.poller.close()
+        self.hub.poller = Mock(name='poller')
+
+    def _loop_once_with_event(self, fd, event):
+        self.hub.poller.poll.return_value = [(fd, event)]
+        next(self.hub.loop)
+
+    def test_loop__read_and_write_event_runs_both_callbacks(self):
+        order = []
+        reader = Mock(name='reader', side_effect=lambda: order.append('r'))
+        writer = Mock(name='writer', side_effect=lambda: order.append('w'))
+        self._mock_poller()
+        self.hub.add_reader(10, reader)
+        self.hub.add_writer(10, writer)
+
+        self._loop_once_with_event(10, READ | WRITE)
+
+        assert order == ['r', 'w']
+
+    def test_loop__read_and_write_event_writer_removed_by_reader(self):
+        writer = Mock(name='writer')
+        reader = Mock(name='reader',
+                      side_effect=lambda: self.hub.remove_writer(10))
+        self._mock_poller()
+        self.hub.add_reader(10, reader)
+        self.hub.add_writer(10, writer)
+
+        self._loop_once_with_event(10, READ | WRITE)
+
+        reader.assert_called_once_with()
+        writer.assert_not_called()
+        assert 10 in self.hub.readers
+
+    def test_loop__read_and_write_event_without_writer(self):
+        reader = Mock(name='reader')
+        self._mock_poller()
+        self.hub.add_reader(10, reader)
+
+        with patch.object(self.hub, 'remove_writer') as remove_writer:
+            self._loop_once_with_event(10, READ | WRITE)
+
+        reader.assert_called_once_with()
+        remove_writer.assert_called_once_with(10)
+
+    def test_loop__read_and_write_event_without_reader(self):
+        writer = Mock(name='writer')
+        self._mock_poller()
+        self.hub.add_writer(10, writer)
+
+        with patch.object(self.hub, 'remove_reader') as remove_reader:
+            self._loop_once_with_event(10, READ | WRITE)
+
+        remove_reader.assert_called_once_with(10)
+        writer.assert_called_once_with()
+
+    def test_loop__write_event_runs_writer_only(self):
+        reader, writer = Mock(name='reader'), Mock(name='writer')
+        self._mock_poller()
+        self.hub.add_reader(10, reader)
+        self.hub.add_writer(10, writer)
+
+        self._loop_once_with_event(10, WRITE)
+
+        reader.assert_not_called()
+        writer.assert_called_once_with()
+
+    def test_loop__error_event_runs_reader(self):
+        reader = Mock(name='reader')
+        self._mock_poller()
+        self.hub.add_reader(10, reader)
+
+        self._loop_once_with_event(10, ERR)
+
+        reader.assert_called_once_with()
+
+    def test_loop__callback_raising_empty_is_ignored(self):
+        reader = Mock(name='reader', side_effect=Empty())
+        self._mock_poller()
+        self.hub.add_reader(10, reader)
+
+        self._loop_once_with_event(10, READ)
+
+        reader.assert_called_once_with()
+        assert 10 in self.hub.readers
+
+    def test_loop__generator_callback(self):
+        steps = []
+
+        def gen():
+            steps.append(1)
+            yield
+
+        self._mock_poller()
+        self.hub.add_reader(10, gen())
+
+        self._loop_once_with_event(10, READ)
+        next(self.hub.loop)  # StopIteration from the generator is ignored
+
+        assert steps == [1]
+
+    def test_loop__generator_callback_ebadf_removes_fd(self):
+        def gen():
+            raise OSError(errno.EBADF, 'bad fd')
+            yield
+
+        self._mock_poller()
+        self.hub.add_reader(10, gen())
+
+        self._loop_once_with_event(10, READ)
+
+        assert 10 not in self.hub.readers
+
+    def test_loop__generator_callback_oserror_propagates(self):
+        def gen():
+            raise OSError(errno.EIO, 'io error')
+            yield
+
+        self._mock_poller()
+        self.hub.add_reader(10, gen())
+
+        with pytest.raises(OSError):
+            self._loop_once_with_event(10, READ)
+
+    def test_loop__generator_callback_error_removes_fd(self):
+        def gen():
+            raise RuntimeError('boom')
+            yield
+
+        self._mock_poller()
+        self.hub.add_reader(10, gen())
+
+        with pytest.raises(RuntimeError):
+            self._loop_once_with_event(10, READ)
+        assert 10 not in self.hub.readers
+
     def test__pop_ready_pops_ready_items(self):
         self.hub._ready.add(None)
         ret = self.hub._pop_ready()
@@ -613,3 +799,133 @@ class test_Hub:
             hub1.close()
         finally:
             set_event_loop(prev_loop)
+
+
+def call_soon_from_thread(hub, callback):
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(hub.call_soon, callback).result()
+
+
+class test_Hub_wakeup:
+
+    def setup_method(self):
+        self.hub = Hub()
+
+    def teardown_method(self):
+        self.hub.close()
+
+    def start_loop(self):
+        next(self.hub.loop)
+
+    def test_call_soon_from_other_thread_wakes_poll(self):
+        self.start_loop()
+        call_soon_from_thread(self.hub, Mock())
+        assert self.hub.poller.poll(5)
+
+    def test_call_soon_from_loop_thread_does_not_wake_poll(self):
+        self.start_loop()
+        self.hub.call_soon(Mock())
+        assert not self.hub.poller.poll(0)
+
+    def test_call_soon_from_other_thread_before_loop_starts(self):
+        callback = Mock()
+        call_soon_from_thread(self.hub, callback)
+        self.start_loop()
+        callback.assert_called_once_with()
+        call_soon_from_thread(self.hub, Mock())
+        assert self.hub.poller.poll(5)
+
+    def test_reset_keeps_wakeup(self):
+        self.start_loop()
+        waker = self.hub._waker
+        self.hub.reset()
+        next(self.hub.create_loop())
+        call_soon_from_thread(self.hub, Mock())
+        assert self.hub.poller.poll(5)
+        assert self.hub._waker is waker
+
+    def test_call_soon_burst_writes_one_byte(self):
+        self.start_loop()
+
+        def burst():
+            for _ in range(100):
+                self.hub.call_soon(Mock())
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(burst).result()
+        assert len(self.hub._waker.reader.recv(4096)) == 1
+
+    def test_loop_drains_wakeup(self):
+        sock, peer = socket.socketpair()
+        try:
+            on_read = Mock(name='on_read', side_effect=lambda: sock.recv(1))
+            self.start_loop()
+            self.hub.add_reader(sock, on_read)
+            call_soon_from_thread(self.hub, Mock())
+            peer.send(b'x')
+            next(self.hub.loop)
+            on_read.assert_called_once_with()
+            assert not self.hub.poller.poll(0)
+
+            call_soon_from_thread(self.hub, Mock())
+            assert self.hub.poller.poll(5)
+        finally:
+            sock.close()
+            peer.close()
+
+    def test_loop_runs_reader_and_writer_on_one_event(self):
+        # a reader that leaves data unread must not starve a writer on the
+        # same fd: both callbacks run in the iteration that reports them.
+        sock, peer = socket.socketpair()
+        try:
+            peer.send(b'x' * 50)
+            on_read = Mock(name='on_read', side_effect=lambda: sock.recv(1))
+            on_write = Mock(name='on_write')
+            self.start_loop()
+            self.hub.add_reader(sock, on_read)
+            self.hub.add_writer(sock, on_write)
+            next(self.hub.loop)
+            on_read.assert_called_once_with()
+            on_write.assert_called_once_with()
+        finally:
+            self.hub.remove(sock)
+            sock.close()
+            peer.close()
+
+    def test_close_closes_wakeup(self):
+        self.start_loop()
+        waker = self.hub._waker
+        self.hub.close()
+        assert waker.reader.fileno() == -1
+        assert waker.writer.fileno() == -1
+        assert self.hub.poller
+        assert self.hub._waker is None
+
+    def test_loop_after_close_wakes_poll(self):
+        self.start_loop()
+        self.hub.close()
+        next(self.hub.create_loop())
+        call_soon_from_thread(self.hub, Mock())
+        assert self.hub.poller.poll(5)
+
+    def test_call_soon_from_other_thread_after_close(self):
+        self.start_loop()
+        self.hub.close()
+        assert call_soon_from_thread(self.hub, Mock()) in self.hub._ready
+
+    def test_call_soon_from_other_thread_racing_close(self):
+        self.start_loop()
+        self.hub._waker.close()
+        assert call_soon_from_thread(self.hub, Mock()) in self.hub._ready
+
+    def test_forked_child_creates_own_wakeup(self):
+        self.start_loop()
+        parent = self.hub._waker
+        with patch('kombu.asynchronous.hub.os.getpid',
+                   return_value=parent.pid + 1):
+            self.hub.reset()
+            next(self.hub.create_loop())
+        assert self.hub._waker is not parent
+        assert parent.reader.fileno() == -1
+        call_soon_from_thread(self.hub, Mock())
+        assert self.hub.poller.poll(5)

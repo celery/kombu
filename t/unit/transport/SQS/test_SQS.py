@@ -7,6 +7,7 @@ slightly.
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import random
@@ -24,7 +25,8 @@ from .conftest import example_predefined_exchanges, example_predefined_queues
 
 boto3 = pytest.importorskip('boto3')
 
-from botocore.exceptions import ClientError  # noqa
+from botocore.exceptions import (ClientError, ConnectTimeoutError,  # noqa
+                                 EndpointConnectionError, ReadTimeoutError)
 
 from kombu.transport import SQS  # noqa
 
@@ -163,10 +165,6 @@ class test_Channel:
 
     def setup_method(self):
         """Mock the back-end SQS classes"""
-        # Sanity check... if SQS is None, then it did not import and we
-        # cannot execute our tests.
-        SQS.Channel._queue_cache.clear()
-
         # Common variables used in the unit tests
         self.queue_name = 'unittest'
 
@@ -867,6 +865,176 @@ class test_Channel:
         )
         assert result == 0
 
+        # ReceiveMessage times out or returns 5xx (returns [])
+        result = self.channel._on_messages_ready(
+            self.queue_name, self.queue_name, []
+        )
+        assert result == 0
+
+        result = self.channel._on_messages_ready(
+            self.queue_name, self.queue_name, None
+        )
+        assert result == 0
+
+    def test_on_messages_ready_after_receive_timeout(self):
+        # What _on_list_ready() returns for a ReceiveMessage that timed out (#2854).
+        from kombu.asynchronous.aws.connection import AsyncAWSQueryConnection
+        conn = AsyncAWSQueryConnection.__new__(AsyncAWSQueryConnection)
+        conn.sqs_connection = Mock()
+        messages = conn._on_list_ready(None, [], 'ReceiveMessage', Mock(status=599))
+        assert messages == []
+        assert self.channel._on_messages_ready(
+            self.queue_name, self.queue_name, messages
+        ) == 0
+
+    @pytest.fixture
+    def release_through_mock(self):
+        """Release through the mocked sqs() client, not a new boto client."""
+        with patch.object(
+            SQS.Channel, '_new_release_client', side_effect=lambda client: client,
+        ):
+            yield
+
+    def test_on_messages_ready_releases_messages_when_consumer_cancelled(
+        self, release_through_mock,
+    ):
+        """Messages received after basic_cancel are released, not dispatched."""
+        self.channel.connection._callbacks = {}
+        release = self.sqs_conn_mock.change_message_visibility = Mock()
+        q_url = self.channel._new_queue(self.queue_name)
+        messages = {
+            'Messages': [
+                {'Body': '{}', 'ReceiptHandle': 'rh1'},
+                {'Body': '{}', 'ReceiptHandle': 'rh2'},
+            ]
+        }
+
+        result = self.channel._on_messages_ready(
+            q_url, self.queue_name, messages
+        )
+
+        assert result == 0
+        assert release.call_args_list == [
+            call(QueueUrl=q_url, ReceiptHandle='rh1', VisibilityTimeout=0),
+            call(QueueUrl=q_url, ReceiptHandle='rh2', VisibilityTimeout=0),
+        ]
+
+    def test_on_messages_ready_release_uses_canonical_queue_name(
+        self, release_through_mock,
+    ):
+        """The release looks the SQS client up by the canonical queue name."""
+        self.channel.connection._callbacks = {}
+        self.channel.queue_name_prefix = 'prefix-'
+        self.sqs_conn_mock.change_message_visibility = Mock()
+        messages = {'Messages': [{'Body': '{}', 'ReceiptHandle': 'rh1'}]}
+
+        with patch.object(
+            self.channel, 'sqs', wraps=self.channel.sqs,
+        ) as sqs:
+            self.channel._on_messages_ready(
+                'https://sqs.us-east-1.amazonaws.com/xxx/prefix-unittest',
+                self.queue_name, messages,
+            )
+
+        sqs.assert_called_once_with(queue='prefix-unittest')
+
+    @pytest.mark.parametrize('error', [
+        ClientError(
+            {'Error': {'Code': 'InternalError', 'Message': 'boom'}},
+            'ChangeMessageVisibility',
+        ),
+        EndpointConnectionError(endpoint_url='https://sqs.example.com/'),
+        ConnectionResetError(),
+    ])
+    def test_on_messages_ready_release_failure_is_logged(
+        self, release_through_mock, caplog, error,
+    ):
+        """A failed release is logged instead of raised, and stops the release."""
+        self.channel.connection._callbacks = {}
+        release = self.sqs_conn_mock.change_message_visibility = Mock(
+            side_effect=error,
+        )
+        messages = {
+            'Messages': [
+                {'Body': '{}', 'ReceiptHandle': 'rh1'},
+                {'Body': '{}', 'ReceiptHandle': 'rh2'},
+            ]
+        }
+
+        with caplog.at_level(logging.WARNING):
+            result = self.channel._on_messages_ready(
+                self.channel._new_queue(self.queue_name),
+                self.queue_name, messages,
+            )
+
+        assert result == 0
+        assert release.call_count == 1
+        assert 'Failed to release messages' in caplog.text
+
+    def test_on_messages_ready_client_lookup_failure_is_logged(
+        self, release_through_mock, caplog,
+    ):
+        """A failure to get the SQS client is logged instead of raised."""
+        self.channel.connection._callbacks = {}
+        messages = {'Messages': [{'Body': '{}', 'ReceiptHandle': 'rh1'}]}
+        error = ClientError(
+            {'Error': {'Code': 'AccessDenied', 'Message': 'boom'}},
+            'AssumeRole',
+        )
+
+        with patch.object(self.channel, 'sqs', side_effect=error), \
+                caplog.at_level(logging.WARNING):
+            result = self.channel._on_messages_ready(
+                self.channel._new_queue(self.queue_name),
+                self.queue_name, messages,
+            )
+
+        assert result == 0
+        assert 'Failed to release messages' in caplog.text
+
+    def test_new_release_client_has_short_timeouts_and_no_retries(self):
+        """The release client copies the client but does not wait long."""
+        connection = Connection(
+            transport=SQS.Transport,
+            transport_options={
+                'client-config': {
+                    'connect_timeout': 60,
+                    'user_agent_extra': 'kombu-test',
+                },
+            },
+        )
+        channel = connection.channel()
+        client = channel.new_sqs_client(
+            region='eu-west-1',
+            access_key_id='access-key',
+            secret_access_key='secret-key',
+            session_token='session-token',
+        )
+
+        release_client = channel._new_release_client(client)
+
+        config = release_client._client_config
+        assert config.connect_timeout == 5
+        assert config.read_timeout == 5
+        assert config.retries['total_max_attempts'] == 1
+        assert config.user_agent_extra == 'kombu-test'
+        assert release_client.meta.region_name == 'eu-west-1'
+        credentials = release_client._request_signer._credentials
+        assert credentials.access_key == 'access-key'
+        assert credentials.secret_key == 'secret-key'
+        assert credentials.token == 'session-token'
+
+    def test_new_release_client_keeps_client_of_overridden_factory(self):
+        """A client from an overridden new_sqs_client() is used as is."""
+        class CustomChannel(SQS.Channel):
+            def new_sqs_client(self, *args, **kwargs):
+                return super().new_sqs_client(*args, **kwargs)
+
+        channel = CustomChannel(self.channel.connection)
+        client = Mock(name='client')
+
+        assert channel._new_release_client(client) is client
+
     def test_loop1_calls_call_soon_when_messages_found(self):
         """_loop1 schedules next poll immediately when messages were fetched."""
         hub = Mock(name='hub')
@@ -962,7 +1130,7 @@ class test_Channel:
         mock_async_sqs.return_value = mock_async_instance
 
         self.channel.predefined_queues = example_predefined_queues
-        self.channel._predefined_queue_async_clients = {}
+        self.channel._predefined_queue_async_clients.clear()
 
         # Act
         result = self.channel.asynsqs(queue=queue_name)
@@ -1274,8 +1442,185 @@ class test_Channel:
             QueueUrl=message['sqs_queue'],
             ReceiptHandle=message['sqs_message']['ReceiptHandle']
         )
-        basic_reject_mock.assert_called_with(2)
-        assert not basic_ack_mock.called
+        basic_ack_mock.assert_called_once_with(2)
+        basic_reject_mock.assert_not_called()
+
+    @pytest.mark.parametrize('queue_name', ['queue-1', 'queue-3.fifo'])
+    @pytest.mark.parametrize('error_code', [
+        'InvalidParameterValue', 'ReceiptHandleIsInvalid', 'InternalError',
+    ])
+    def test_basic_ack_delete_error_with_backoff(
+        self, queue_name, error_code,
+    ):
+        task_name = 'svc.tasks.tasks.task1'
+        queue_config = {
+            **example_predefined_queues[queue_name],
+            'backoff_tasks': [task_name],
+            'backoff_policy': {1: 10},
+        }
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': {queue_name: queue_config},
+        })
+        channel = connection.channel()
+        channel.basic_qos(0, 1, False)
+        delivery_tag = 'EXPIRED_RECEIPT_HANDLE'
+        message = channel.Message({
+            'body': 'COPY_PROBE_123',
+            'headers': {'task': task_name},
+            'properties': {
+                'delivery_tag': delivery_tag,
+                'delivery_info': {
+                    'routing_key': queue_name,
+                    'sqs_queue': queue_config['url'],
+                    'sqs_message': {
+                        'ReceiptHandle': delivery_tag,
+                        'Attributes': {'ApproximateReceiveCount': '1'},
+                    },
+                },
+            },
+        }, channel=channel)
+        channel.qos.append(message, delivery_tag)
+        assert not channel.qos.can_consume()
+
+        error_response = {'Error': {
+            'Code': error_code,
+            'Message': 'The receipt handle has expired.',
+        }}
+        client = Mock()
+        client.delete_message.side_effect = ClientError(
+            error_response, 'DeleteMessage',
+        )
+        if error_code != 'InternalError':
+            client.change_message_visibility.side_effect = ClientError(
+                error_response, 'ChangeMessageVisibility',
+            )
+        channel.sqs = Mock(return_value=client)
+
+        message.ack()
+
+        client.delete_message.assert_called_once_with(
+            QueueUrl=queue_config['url'], ReceiptHandle=delivery_tag,
+        )
+        if error_code == 'InternalError':
+            client.change_message_visibility.assert_called_once_with(
+                QueueUrl=queue_config['url'], ReceiptHandle=delivery_tag,
+                VisibilityTimeout=10,
+            )
+        else:
+            client.change_message_visibility.assert_not_called()
+        assert message.acknowledged
+        assert channel.qos.can_consume()
+
+    def _prefetched_message(self, queue_name, task_name, delivery_tag):
+        """Return a channel holding one delivery in its only prefetch slot."""
+        queue_config = {
+            **example_predefined_queues[queue_name],
+            'backoff_tasks': [task_name],
+            'backoff_policy': {1: 10},
+        }
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': {queue_name: queue_config},
+        })
+        channel = connection.channel()
+        channel.basic_qos(0, 1, False)
+        message = channel.Message({
+            'body': 'COPY_PROBE_123',
+            'headers': {'task': task_name},
+            'properties': {
+                'delivery_tag': delivery_tag,
+                'delivery_info': {
+                    'routing_key': queue_name,
+                    'sqs_queue': queue_config['url'],
+                    'sqs_message': {
+                        'ReceiptHandle': delivery_tag,
+                        'Attributes': {'ApproximateReceiveCount': '1'},
+                    },
+                },
+            },
+        }, channel=channel)
+        channel.qos.append(message, delivery_tag)
+        assert not channel.qos.can_consume()
+        return connection, channel, message, queue_config
+
+    @pytest.mark.parametrize('error', [
+        ConnectTimeoutError(endpoint_url='https://sqs.example.com/'),
+        EndpointConnectionError(endpoint_url='https://sqs.example.com/'),
+        ReadTimeoutError(endpoint_url='https://sqs.example.com/'),
+        OSError('Connection reset by peer'),
+        # BaseException, e.g. an interrupt or a gevent Timeout mid-request.
+        KeyboardInterrupt(),
+    ])
+    def test_basic_ack_network_error_releases_delivery(self, error):
+        """A delete that fails to complete still frees the prefetch slot."""
+        task_name = 'svc.tasks.tasks.task1'
+        delivery_tag = 'RECEIPT_HANDLE'
+        _, channel, message, queue_config = self._prefetched_message(
+            'queue-1', task_name, delivery_tag,
+        )
+        client = Mock()
+        client.delete_message.side_effect = error
+        channel.sqs = Mock(return_value=client)
+
+        with pytest.raises(type(error)):
+            message.ack()
+
+        client.delete_message.assert_called_once_with(
+            QueueUrl=queue_config['url'], ReceiptHandle=delivery_tag,
+        )
+        # No backoff: changing the visibility would fail the same way.
+        client.change_message_visibility.assert_not_called()
+        # The message was not deleted, so it is not acknowledged; SQS
+        # redelivers it after the visibility timeout.
+        assert not message.acknowledged
+        assert channel.qos.can_consume()
+
+    def test_basic_ack_access_denied_releases_delivery(self):
+        """AccessDenied still raises, but no longer holds the prefetch slot."""
+        task_name = 'svc.tasks.tasks.task1'
+        delivery_tag = 'RECEIPT_HANDLE'
+        _, channel, message, queue_config = self._prefetched_message(
+            'queue-1', task_name, delivery_tag,
+        )
+        client = Mock()
+        client.delete_message.side_effect = ClientError({'Error': {
+            'Code': 'AccessDenied',
+            'Message': 'Access to the resource is denied.',
+        }}, 'DeleteMessage')
+        channel.sqs = Mock(return_value=client)
+
+        with pytest.raises(SQS.AccessDeniedQueueException):
+            message.ack()
+
+        client.delete_message.assert_called_once_with(
+            QueueUrl=queue_config['url'], ReceiptHandle=delivery_tag,
+        )
+        client.change_message_visibility.assert_not_called()
+        assert not message.acknowledged
+        assert channel.qos.can_consume()
+
+    def test_basic_ack_network_error_logged_by_ack_log_error(self):
+        """The failure is logged and the consumer can fetch the next message.
+
+        ``Message.ack_log_error`` (used by Celery) swallows the transport's
+        connection errors, so without the slot being freed a consumer with a
+        prefetch count of one would never poll SQS again.
+        """
+        task_name = 'svc.tasks.tasks.task1'
+        connection, channel, message, _ = self._prefetched_message(
+            'queue-1', task_name, 'RECEIPT_HANDLE',
+        )
+        client = Mock()
+        client.delete_message.side_effect = ConnectTimeoutError(
+            endpoint_url='https://sqs.example.com/',
+        )
+        channel.sqs = Mock(return_value=client)
+        logger = Mock()
+
+        message.ack_log_error(logger, connection.connection_errors)
+
+        logger.critical.assert_called_once()
+        assert channel.qos.can_consume()
+        assert channel.qos.can_consume_max_estimate() == 1
 
     @patch('kombu.transport.virtual.base.Channel.basic_ack')
     @patch('kombu.transport.virtual.base.Channel.basic_reject')
@@ -1315,7 +1660,7 @@ class test_Channel:
             ReceiptHandle=message['sqs_message']['ReceiptHandle']
         )
         assert not basic_reject_mock.called
-        assert not basic_ack_mock.called
+        basic_ack_mock.assert_called_once_with(2)
 
     def test_reject_when_no_predefined_queues(self):
         connection = Connection(transport=SQS.Transport, transport_options={})
@@ -1443,6 +1788,323 @@ class test_Channel:
             QueueUrl='https://sqs.us-east-1.amazonaws.com/xxx/queue-1',
             ReceiptHandle='test_message_id', VisibilityTimeout=20)
 
+    QUEUE_1_URL = 'https://sqs.us-east-1.amazonaws.com/xxx/queue-1'
+
+    @pytest.fixture
+    def reject_channel(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        channel = connection.channel()
+
+        queue_name = 'queue-1'
+        exchange = Exchange('test_SQS', type='direct')
+        queue = Queue(queue_name, exchange, queue_name)
+        queue(channel).declare()
+
+        message_mock = Mock()
+        message_mock.delivery_info = {
+            'routing_key': queue_name,
+            'sqs_queue': self.QUEUE_1_URL,
+            'sqs_message': {'ReceiptHandle': 'receipt-handle'},
+        }
+        message_mock.headers = {'task': 'svc.tasks.tasks.task2'}
+        message_mock.properties = {'delivery_info': {'sqs_message': {
+            'Attributes': {'ApproximateReceiveCount': 2}}}}
+        channel.qos._delivered['test_message_id'] = message_mock
+
+        channel.sqs = Mock()
+        channel.sqs.return_value.get_queue_attributes.return_value = {
+            'Attributes': {},
+        }
+        channel._restore_at_beginning = Mock()
+        yield channel, message_mock
+        # A mock left here cannot be pickled when kombu dumps unacked
+        # messages at exit.
+        channel.qos._delivered.clear()
+
+    def test_basic_reject_without_requeue_deletes_message(
+            self, reject_channel):
+        channel, _ = reject_channel
+
+        channel.basic_reject('test_message_id', requeue=False)
+
+        channel.sqs.assert_called_with(queue='queue-1')
+        sqs = channel.sqs.return_value
+        sqs.get_queue_attributes.assert_called_once_with(
+            QueueUrl=self.QUEUE_1_URL, AttributeNames=['RedrivePolicy'],
+        )
+        sqs.delete_message.assert_called_once_with(
+            QueueUrl=self.QUEUE_1_URL, ReceiptHandle='receipt-handle',
+        )
+        sqs.change_message_visibility.assert_not_called()
+        channel._restore_at_beginning.assert_not_called()
+        assert channel.qos._dirty == {'test_message_id'}
+
+    def test_basic_reject_without_routing_key_deletes_message(
+            self, reject_channel):
+        channel, message = reject_channel
+        del message.delivery_info['routing_key']
+
+        channel.basic_reject('test_message_id', requeue=False)
+
+        channel.sqs.assert_called_with(queue=None)
+        channel.sqs.return_value.delete_message.assert_called_once_with(
+            QueueUrl=self.QUEUE_1_URL, ReceiptHandle='receipt-handle',
+        )
+        assert channel.qos._dirty == {'test_message_id'}
+
+    def test_basic_reject_with_requeue_does_not_delete_message(
+            self, reject_channel):
+        channel, message = reject_channel
+
+        channel.basic_reject('test_message_id', requeue=True)
+
+        channel.sqs.return_value.delete_message.assert_not_called()
+        channel._restore_at_beginning.assert_called_once_with(message)
+        assert channel.qos._dirty == {'test_message_id'}
+
+    def test_basic_reject_backoff_task_applies_backoff_policy(
+            self, reject_channel):
+        channel, message = reject_channel
+        message.headers = {'task': 'svc.tasks.tasks.task1'}
+
+        channel.basic_reject('test_message_id', requeue=False)
+
+        sqs = channel.sqs.return_value
+        sqs.delete_message.assert_not_called()
+        sqs.change_message_visibility.assert_called_once_with(
+            QueueUrl=self.QUEUE_1_URL,
+            ReceiptHandle='test_message_id', VisibilityTimeout=20)
+        assert channel.qos._dirty == {'test_message_id'}
+
+    @pytest.mark.parametrize('missing_key', ['sqs_message', 'sqs_queue'])
+    def test_basic_reject_without_sqs_info_does_not_delete(
+            self, reject_channel, missing_key):
+        channel, message = reject_channel
+        del message.delivery_info[missing_key]
+
+        channel.basic_reject('test_message_id', requeue=False)
+
+        channel.sqs.return_value.delete_message.assert_not_called()
+        assert channel.qos._dirty == {'test_message_id'}
+
+    def test_basic_reject_unknown_delivery_tag(self, reject_channel):
+        channel, _ = reject_channel
+
+        channel.basic_reject('unknown', requeue=False)
+
+        channel.sqs.return_value.delete_message.assert_not_called()
+        assert channel.qos._dirty == {'unknown'}
+
+    def test_basic_reject_queue_with_redrive_policy_keeps_message(
+            self, reject_channel):
+        channel, _ = reject_channel
+        sqs = channel.sqs.return_value
+        sqs.get_queue_attributes.return_value = {'Attributes': {
+            'RedrivePolicy': '{"maxReceiveCount": "3"}',
+        }}
+
+        channel.basic_reject('test_message_id', requeue=False)
+
+        sqs.delete_message.assert_not_called()
+        assert channel.qos._dirty == {'test_message_id'}
+
+    def test_basic_reject_reads_redrive_policy_once_per_queue(
+            self, reject_channel):
+        channel, message = reject_channel
+        channel.qos._delivered['other_message_id'] = message
+
+        channel.basic_reject('test_message_id', requeue=False)
+        channel.basic_reject('other_message_id', requeue=False)
+
+        sqs = channel.sqs.return_value
+        sqs.get_queue_attributes.assert_called_once()
+        assert sqs.delete_message.call_count == 2
+        assert [has_policy for has_policy, _ in
+                channel.connection._redrive_policies.values()] == [False]
+
+    @pytest.mark.parametrize('first,then', [
+        ({}, {'RedrivePolicy': '{"maxReceiveCount": "3"}'}),
+        ({'RedrivePolicy': '{"maxReceiveCount": "3"}'}, {}),
+    ])
+    def test_basic_reject_rereads_redrive_policy_after_ttl(
+            self, reject_channel, first, then):
+        # A dead-letter queue is usually added to a live queue once
+        # messages start looping. Deleting a rejected message can't be
+        # undone, so a cached answer must not outlive the TTL.
+        channel, message = reject_channel
+        channel.qos._delivered['later_message_id'] = message
+        channel.qos._delivered['after_ttl_message_id'] = message
+        sqs = channel.sqs.return_value
+        sqs.get_queue_attributes.side_effect = [
+            {'Attributes': first}, {'Attributes': then},
+        ]
+        clock = [1000.0]
+
+        with patch('kombu.transport.SQS.monotonic', lambda: clock[0]):
+            channel.basic_reject('test_message_id', requeue=False)
+            clock[0] += channel.redrive_policy_cache_ttl - 1
+            channel.basic_reject('later_message_id', requeue=False)
+            assert sqs.get_queue_attributes.call_count == 1
+            clock[0] += 1
+            channel.basic_reject('after_ttl_message_id', requeue=False)
+
+        assert sqs.get_queue_attributes.call_count == 2
+        deletes_before_ttl = 0 if 'RedrivePolicy' in first else 2
+        deletes_after_ttl = 0 if 'RedrivePolicy' in then else 1
+        assert sqs.delete_message.call_count == (
+            deletes_before_ttl + deletes_after_ttl)
+
+    @pytest.mark.parametrize('error_code,cached', [
+        ('AccessDenied', True),
+        ('InternalError', False),
+    ])
+    def test_basic_reject_redrive_policy_read_fails_keeps_message(
+            self, reject_channel, caplog, error_code, cached):
+        channel, _ = reject_channel
+        sqs = channel.sqs.return_value
+        sqs.get_queue_attributes.side_effect = ClientError(
+            {'Error': {'Code': error_code, 'Message': 'boom'}},
+            'GetQueueAttributes',
+        )
+
+        with caplog.at_level(logging.WARNING):
+            channel.basic_reject('test_message_id', requeue=False)
+
+        sqs.delete_message.assert_not_called()
+        assert channel.qos._dirty == {'test_message_id'}
+        assert 'Could not read the redrive policy' in caplog.text
+        assert (self.QUEUE_1_URL in channel.connection._redrive_policies) \
+            is cached
+
+    @pytest.mark.parametrize('error_code', [
+        'InvalidParameterValue', 'ReceiptHandleIsInvalid', 'InternalError',
+    ])
+    def test_basic_reject_delete_client_error_is_logged(
+            self, reject_channel, caplog, error_code):
+        channel, _ = reject_channel
+        channel.sqs.return_value.delete_message.side_effect = ClientError(
+            {'Error': {'Code': error_code, 'Message': 'boom'}},
+            'DeleteMessage',
+        )
+
+        with caplog.at_level(logging.WARNING):
+            channel.basic_reject('test_message_id', requeue=False)
+
+        assert channel.qos._dirty == {'test_message_id'}
+        assert 'Could not delete rejected message' in caplog.text
+
+    def test_basic_reject_releases_delivery_when_delete_fails(
+            self, reject_channel):
+        channel, _ = reject_channel
+        channel.sqs.return_value.delete_message.side_effect = OSError()
+
+        with pytest.raises(OSError):
+            channel.basic_reject('test_message_id', requeue=False)
+
+        assert channel.qos._dirty == {'test_message_id'}
+
+    @pytest.mark.parametrize(
+        'task_name, receive_count, requeued, visibility_timeout', [
+            # The backoff delay of the second receive replaces the requeue.
+            ('svc.tasks.tasks.task1', '2', False, 20),
+            # No backoff delay for a seventh receive: requeued as before.
+            ('svc.tasks.tasks.task1', '7', True, 10),
+            # Not a backoff task: requeued as before.
+            ('svc.tasks.tasks.task2', '2', True, 10),
+        ])
+    def test_basic_reject_with_requeue_on_backoff_queue(
+            self, task_name, receive_count, requeued, visibility_timeout):
+        """A requeue on a backoff queue changes the visibility once (#1824)."""
+        queue_url = example_predefined_queues['queue-1']['url']
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        channel = connection.channel()
+        channel.basic_qos(0, 1, False)
+        message = channel.Message({
+            'body': 'COPY_PROBE_123',
+            'headers': {'task': task_name},
+            'properties': {
+                'delivery_tag': 'RECEIPT_HANDLE',
+                'delivery_info': {
+                    'exchange': '',
+                    'routing_key': 'queue-1',
+                    'sqs_queue': queue_url,
+                    'sqs_message': {
+                        'ReceiptHandle': 'RECEIPT_HANDLE',
+                        'Attributes': {
+                            'ApproximateReceiveCount': receive_count,
+                        },
+                    },
+                },
+            },
+        }, channel=channel)
+        channel.qos.append(message, 'RECEIPT_HANDLE')
+        client = Mock()
+        channel.sqs = Mock(return_value=client)
+        put_delivery_info = []
+        put = channel._put
+
+        def record_put(queue, payload, **kwargs):
+            put_delivery_info.append(
+                dict(payload['properties']['delivery_info']))
+            return put(queue, payload, **kwargs)
+
+        channel._put = record_put
+
+        message.reject(requeue=True)
+
+        # SQS refuses a second change once the first made it visible.
+        client.change_message_visibility.assert_called_once_with(
+            QueueUrl=queue_url, ReceiptHandle='RECEIPT_HANDLE',
+            VisibilityTimeout=visibility_timeout)
+        client.send_message.assert_not_called()
+        client.delete_message.assert_not_called()
+        assert len(put_delivery_info) == (1 if requeued else 0)
+        for delivery_info in put_delivery_info:
+            # Restored without the SQS info, which stays on the delivery.
+            assert 'sqs_message' not in delivery_info
+            assert 'sqs_queue' not in delivery_info
+        assert message.delivery_info['sqs_queue'] == queue_url
+        assert channel.qos.can_consume()
+
+    def test_is_backoff_task(self, reject_channel):
+        channel, message = reject_channel
+        message.headers = {'task': 'svc.tasks.tasks.task1'}
+        assert channel.qos.is_backoff_task('test_message_id')
+
+        message.headers = {'task': 'svc.tasks.tasks.task2'}
+        assert not channel.qos.is_backoff_task('test_message_id')
+
+        message.headers = None
+        assert not channel.qos.is_backoff_task('test_message_id')
+
+        assert not channel.qos.is_backoff_task('unknown')
+
+    def test_has_backoff_delay(self, reject_channel):
+        channel, message = reject_channel
+        attributes = message.properties['delivery_info']['sqs_message'][
+            'Attributes']
+        message.headers = {'task': 'svc.tasks.tasks.task1'}
+        assert channel.qos._has_backoff_delay('test_message_id')
+
+        attributes['ApproximateReceiveCount'] = 7
+        assert not channel.qos._has_backoff_delay('test_message_id')
+
+        del attributes['ApproximateReceiveCount']
+        assert not channel.qos._has_backoff_delay('test_message_id')
+
+        message.headers = {'task': 'svc.tasks.tasks.task2'}
+        assert not channel.qos._has_backoff_delay('test_message_id')
+
+    def test_is_backoff_task_without_backoff_config(self, reject_channel):
+        channel, message = reject_channel
+        message.headers = {'task': 'svc.tasks.tasks.task1'}
+        message.delivery_info['routing_key'] = 'queue-2'
+        assert not channel.qos.is_backoff_task('test_message_id')
+
     def test_predefined_queues_put_to_fifo_queue(self):
         connection = Connection(transport=SQS.Transport, transport_options={
             'predefined_queues': example_predefined_queues,
@@ -1568,6 +2230,142 @@ class test_Channel:
         call_kwargs = sqs_queue_mock.send_message.call_args[1]
         assert call_kwargs['MessageGroupId'] == 'tenant-456'
         assert call_kwargs['MessageDeduplicationId'] == 'unique-msg-789'
+
+    def test_put_keeps_message_attributes_when_the_message_is_sent_again(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        channel = connection.channel()
+        channel.sqs = Mock()
+        send_message = channel.sqs.return_value.send_message
+        attributes = {'tenant': {'DataType': 'String', 'StringValue': '42'}}
+        message = channel.prepare_message(
+            'body', properties={'message_attributes': attributes},
+        )
+
+        channel._put('queue-1', message)
+        channel._put('queue-1', message)
+
+        assert [
+            sent.kwargs['MessageAttributes']
+            for sent in send_message.call_args_list
+        ] == [attributes, attributes]
+        assert message['properties']['message_attributes'] == attributes
+        body = json.loads(
+            base64.b64decode(send_message.call_args.kwargs['MessageBody'])
+        )
+        assert 'message_attributes' not in body['properties']
+
+    def test_put_keeps_message_attributes_on_a_retried_publish(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        sqs_client = Mock()
+        sqs_client.send_message.side_effect = [
+            EndpointConnectionError(endpoint_url='https://sqs.us-east-1'),
+            {'MessageId': '1'},
+        ]
+        attributes = {'tenant': {'DataType': 'String', 'StringValue': '42'}}
+
+        with patch.object(SQS.Channel, 'sqs', return_value=sqs_client):
+            messaging.Producer(connection).publish(
+                'body', routing_key='queue-1', retry=True,
+                retry_policy={'max_retries': 1, 'interval_start': 0,
+                              'interval_step': 0, 'interval_max': 0},
+                message_attributes=attributes,
+            )
+
+        assert [
+            sent.kwargs['MessageAttributes']
+            for sent in sqs_client.send_message.call_args_list
+        ] == [attributes, attributes]
+
+    def test_fifo_put_reuses_deduplication_id_when_the_message_is_sent_again(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        channel = connection.channel()
+        channel.sqs = Mock()
+        send_message = channel.sqs.return_value.send_message
+        message = channel.prepare_message('body')
+
+        channel._put('queue-3.fifo', message)
+        channel._put('queue-3.fifo', message)
+
+        first, second = (
+            sent.kwargs['MessageDeduplicationId']
+            for sent in send_message.call_args_list
+        )
+        assert first == second
+        assert message['properties']['MessageDeduplicationId'] == first
+
+    def test_fifo_deduplication_id_survives_a_retried_publish(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        sqs_client = Mock()
+        sqs_client.send_message.side_effect = [
+            ReadTimeoutError(endpoint_url='https://sqs.us-east-1'),
+            {'MessageId': '1'},
+        ]
+
+        with patch.object(SQS.Channel, 'sqs', return_value=sqs_client):
+            messaging.Producer(connection).publish(
+                'body', routing_key='queue-3.fifo', retry=True,
+                retry_policy={'max_retries': 1, 'interval_start': 0,
+                              'interval_step': 0, 'interval_max': 0},
+            )
+
+        first, second = (
+            sent.kwargs['MessageDeduplicationId']
+            for sent in sqs_client.send_message.call_args_list
+        )
+        assert first == second
+
+    def test_fifo_retried_publish_with_message_attributes_keeps_one_id(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        sqs_client = Mock()
+        sqs_client.send_message.side_effect = [
+            ReadTimeoutError(endpoint_url='https://sqs.us-east-1'),
+            {'MessageId': '1'},
+        ]
+        attributes = {'tenant': {'DataType': 'String', 'StringValue': '42'}}
+
+        with patch.object(SQS.Channel, 'sqs', return_value=sqs_client):
+            messaging.Producer(connection).publish(
+                'body', routing_key='queue-3.fifo', retry=True,
+                retry_policy={'max_retries': 1, 'interval_start': 0,
+                              'interval_step': 0, 'interval_max': 0},
+                message_attributes=attributes,
+            )
+
+        sent = [c.kwargs for c in sqs_client.send_message.call_args_list]
+        first_id, second_id = (s['MessageDeduplicationId'] for s in sent)
+        assert first_id == second_id
+        assert [s['MessageAttributes'] for s in sent] == [attributes] * 2
+        for s in sent:
+            body = json.loads(base64.b64decode(s['MessageBody']))
+            assert body['properties']['MessageDeduplicationId'] == first_id
+            assert 'message_attributes' not in body['properties']
+
+    def test_fifo_each_publish_gets_its_own_deduplication_id(self):
+        connection = Connection(transport=SQS.Transport, transport_options={
+            'predefined_queues': example_predefined_queues,
+        })
+        sqs_client = Mock()
+
+        with patch.object(SQS.Channel, 'sqs', return_value=sqs_client):
+            producer = messaging.Producer(connection)
+            producer.publish('first', routing_key='queue-3.fifo')
+            producer.publish('second', routing_key='queue-3.fifo')
+
+        first, second = (
+            sent.kwargs['MessageDeduplicationId']
+            for sent in sqs_client.send_message.call_args_list
+        )
+        assert first != second
 
     def test_message_group_id_with_special_characters(self):
         """Test MessageGroupId with special characters"""
@@ -1854,7 +2652,8 @@ class test_Channel:
         mock_generate_sts_session_token = Mock()
         mock_new_sqs_client = Mock()
         channel.new_sqs_client = mock_new_sqs_client
-        channel._predefined_queue_clients = {queue_name: 'mock_client'}
+        channel._predefined_queue_clients.clear()
+        channel._predefined_queue_clients[queue_name] = 'mock_client'
         mock_generate_sts_session_token.side_effect = [
             {
                 'Expiration': 123,
@@ -2128,6 +2927,21 @@ class test_Channel:
             )
         ]
 
+    def test_put_fanout_fifo_reuses_deduplication_id_when_sent_again(
+        self, mock_fanout, channel_fixture: SQS.Channel
+    ):
+        message = {"body": "This is a value", "properties": {}}
+
+        channel_fixture._put_fanout("queue-1.fifo", message, "")
+        channel_fixture._put_fanout("queue-1.fifo", message, "")
+
+        first, second = (
+            sent.kwargs["request_params"]["MessageDeduplicationId"]
+            for sent in mock_fanout.publish.call_args_list
+        )
+        assert first == second
+        assert message["properties"]["MessageDeduplicationId"] == first
+
     def test_put_fanout_non_fifo_queue(self, mock_fanout, channel_fixture: SQS.Channel):
         # Arrange
         message = {"key1": "This is a value", "key2": 123, "key3": True}
@@ -2237,7 +3051,8 @@ class test_Channel:
         queue_2_client = Mock(name="My new SQS client")
         queue_1_client = Mock(name="A different SQS client")
         channel_fixture._sqs = None
-        channel_fixture._predefined_queue_clients = {"queue-1": queue_1_client}
+        channel_fixture._predefined_queue_clients.clear()
+        channel_fixture._predefined_queue_clients["queue-1"] = queue_1_client
         mock_new_sqs_client.return_value = queue_2_client
 
         # Act
@@ -2397,3 +3212,43 @@ class test_Channel:
                             '0rKwT38xVqr7ZD0u0iPPkUL64lIZbqBAz+scqKmlzm8FDrypNC9Yjc8fPOLn9FX9KSYvKTr4rvx3iSI'
                             'lTJabIQwj2ICCR/oLxBA==',
         }
+
+
+class test_SQS_per_connection_state:
+    """Queue URLs, the no-ack set and predefined-queue clients are per
+    Connection: channels of one Connection share them, separate
+    Connections (other region/account/credentials) must not."""
+
+    def setup_method(self):
+        self._sqs_patch = patch.object(
+            SQS.Channel, 'sqs', lambda self, queue=None: SQSClientMock()
+        )
+        self._sqs_patch.start()
+
+    def teardown_method(self):
+        self._sqs_patch.stop()
+
+    def test_state_not_shared_across_connections(self):
+        chan_a = Connection(transport=SQS.Transport).channel()
+        chan_b = Connection(transport=SQS.Transport).channel()
+
+        chan_a._queue_cache['orders'] = 'https://sqs.us-east-1/111/orders'
+        chan_a._noack_queues.add('orders')
+        chan_a._predefined_queue_clients['orders'] = 'client-for-account-a'
+        chan_a._predefined_queue_async_clients['orders'] = 'async-for-account-a'
+
+        assert 'orders' not in chan_b._queue_cache
+        assert 'orders' not in chan_b._noack_queues
+        assert 'orders' not in chan_b._predefined_queue_clients
+        assert 'orders' not in chan_b._predefined_queue_async_clients
+
+    def test_state_shared_between_channels_of_one_connection(self):
+        conn = Connection(transport=SQS.Transport)
+        chan_1 = conn.channel()
+        chan_2 = conn.channel()
+
+        chan_1._queue_cache['orders'] = 'https://sqs.us-east-1/111/orders'
+        chan_1._noack_queues.add('orders')
+
+        assert chan_2._queue_cache['orders'] == 'https://sqs.us-east-1/111/orders'
+        assert 'orders' in chan_2._noack_queues

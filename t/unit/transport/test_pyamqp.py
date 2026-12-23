@@ -132,6 +132,25 @@ class test_Transport:
         conn2 = self.transport.establish_connection()
         assert conn2.host == 'example.com:5672'
 
+    def test_transport_options_passed_to_amqp_connection(self):
+        # transport_options reach the underlying amqp Connection constructor
+        # (e.g. confirm_publish, which makes broker-side publish rejections
+        # raise instead of being silently dropped).
+        captured = {}
+
+        class Conn:
+
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+            def connect(self):
+                pass
+
+        self.transport.Connection = Conn
+        self.transport.client.transport_options = {'confirm_publish': True}
+        self.transport.establish_connection()
+        assert captured['confirm_publish'] is True
+
     def test_close_connection(self):
         connection = Mock()
         connection.client = Mock()
@@ -253,6 +272,12 @@ class test_pyamqp:
 
         # RabbitMQ 4.0: global QoS removed on classic queues (True)
         conn.server_properties = {'product': 'RabbitMQ', 'version': '4.0.0'}
+        assert t.qos_semantics_matches_spec(conn) is True
+
+        # RabbitMQ 4.0 build with metadata after '+' (celery/celery#9161)
+        conn.server_properties = {
+            'product': 'RabbitMQ', 'version': '4.0.0+beta.2.6.g65c3daf',
+        }
         assert t.qos_semantics_matches_spec(conn) is True
 
         # RabbitMQ 4.x future version: still True

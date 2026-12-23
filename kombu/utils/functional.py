@@ -54,6 +54,12 @@ class LRUCache(UserDict):
     """
 
     def __init__(self, limit=None):
+        # A negative limit made every insert try to evict from an empty
+        # cache (a bare StopIteration from __setitem__, KeyError from
+        # update). None and 0 still mean "no limit".
+        if limit is not None and limit < 0:
+            raise ValueError(
+                f'limit must be non-negative or None, got {limit!r}')
         self.limit = limit
         self.mutex = threading.RLock()
         self.data = OrderedDict()
@@ -66,11 +72,49 @@ class LRUCache(UserDict):
     def update(self, *args, **kwargs):
         with self.mutex:
             data, limit = self.data, self.limit
-            data.update(*args, **kwargs)
+            for key, value in dict(*args, **kwargs).items():
+                # writing a key counts as using it, so an existing key
+                # moves to the most recently used end, as in __setitem__.
+                data[key] = value
+                data.move_to_end(key)
             if limit and len(data) > limit:
                 # pop additional items in case limit exceeded
                 for _ in range(len(data) - limit):
                     data.popitem(last=False)
+
+    def copy(self):
+        # UserDict.copy() would leave a plain dict in ``data``, which
+        # then fails on popitem()/eviction. Keep the order and limit.
+        with self.mutex:
+            c = self.__class__(self.limit)
+            c.data.update(self.data)
+            return c
+
+    # UserDict.__copy__ copies __dict__, so copy.copy() would share the
+    # lock with the original.
+    __copy__ = copy
+
+    # The UserDict operators would build the result as ``LRUCache(dict)``,
+    # putting the dict in ``limit``, and ``|=`` would skip eviction.
+    def __or__(self, other):
+        if not isinstance(other, (UserDict, dict)):
+            return NotImplemented
+        c = self.copy()
+        c.update(other)
+        return c
+
+    def __ror__(self, other):
+        if not isinstance(other, (UserDict, dict)):
+            return NotImplemented
+        with self.mutex:
+            c = self.__class__(self.limit)
+            c.update(other)
+            c.update(self.data)
+            return c
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
 
     def popitem(self, last=True):
         with self.mutex:
@@ -79,7 +123,16 @@ class LRUCache(UserDict):
     def __setitem__(self, key, value):
         # remove least recently used key.
         with self.mutex:
-            if self.limit and len(self.data) >= self.limit:
+            # Only an insert can push the cache over its limit; overwriting
+            # a key that is already there keeps the same number of entries,
+            # so evicting for it would shrink the cache below the limit and
+            # throw away an unrelated key. ``update`` already gets this
+            # right, it only trims once the data has actually grown.
+            if key in self.data:
+                # overwriting counts as a use: make it the most recently
+                # used key instead of leaving it next in line for eviction.
+                self.data.move_to_end(key)
+            elif self.limit and len(self.data) >= self.limit:
                 self.data.pop(next(iter(self.data)))
             self.data[key] = value
 
@@ -115,7 +168,9 @@ class LRUCache(UserDict):
         with self.mutex:
             # this acts as memcached does- store as a string, but return a
             # integer as long as it exists and we can cast it
-            newval = int(self.data.pop(key)) + delta
+            # Read before writing: popping first lost the key when the
+            # value could not be cast to an int.
+            newval = int(self.data[key]) + delta
             self[key] = str(newval)
             return newval
 
@@ -310,9 +365,15 @@ def retry_over_time(fun, catch, args=None, kwargs=None, errback=None,
     """
     kwargs = {} if not kwargs else kwargs
     args = [] if not args else args
-    interval_range = fxrange(interval_start,
-                             interval_max + interval_start,
-                             interval_step, repeatlast=True)
+    interval_range = (
+        min(value, float(interval_max))
+        for value in fxrange(
+            interval_start,
+            interval_max + interval_start,
+            interval_step,
+            repeatlast=True,
+        )
+    )
     end = time() + timeout if timeout else None
     for retries in count():
         try:
@@ -326,6 +387,10 @@ def retry_over_time(fun, catch, args=None, kwargs=None, errback=None,
                 callback()
             tts = float(errback(exc, interval_range, retries) if errback
                         else next(interval_range))
+            # The iterator values are clamped before they are observed by
+            # errback, and custom errback return values are clamped again
+            # before sleeping to honor the configured ceiling.
+            tts = min(tts, float(interval_max))
             if tts:
                 for _ in range(int(tts)):
                     if callback:

@@ -78,6 +78,32 @@ If ``KOMBU_LOG_CHANNEL`` is set to 1, debug logs are enabled for channels.
 
 If ``KOMBU_LOG_DEBUG`` is set to 1, debug logs are enabled for both connections and channels.
 
+Apache Kafka
+============
+
+Install the transport with the ``confluentkafka`` extra.
+
+.. code-block:: console
+
+    $ pip install "kombu[confluentkafka]"
+
+With a Kafka broker listening on ``localhost:9092``, publish a message to
+the ``events`` topic using a queue of the same name.
+
+.. code-block:: python
+
+    from kombu import Connection
+
+    with Connection('confluentkafka://localhost:9092') as conn:
+        with conn.SimpleQueue('events') as queue:
+            queue.put({'event': 'order_created'}, serializer='json')
+
+If the topic does not exist, Kombu requests its creation. The broker must
+allow the client to create topics, or you can create the topic beforehand.
+
+You can also use ``kafka://`` as a shorter name for the same transport.
+See :mod:`kombu.transport.confluentkafka` for the available transport options.
+
 .. _connection-urls:
 
 Celery with SQS
@@ -187,7 +213,8 @@ keyword arguments, these are:
 :transport: Default transport if not provided in the URL.
   Can be a string specifying the path to the class. (e.g.
   ``kombu.transport.pyamqp:Transport``), or one of the aliases:
-  ``pyamqp``, ``librabbitmq``, ``redis``, ``qpid``, ``memory``, and so on.
+  ``pyamqp``, ``librabbitmq``, ``redis``, ``qpid``, ``memory``,
+  ``pgmq``, and so on.
 
 :ssl: Use SSL to connect to the server. Default is ``False``.
   Only supported by the amqp and qpid transports.
@@ -229,6 +256,10 @@ Transport Comparison
 | *qpid*        | Native   | Yes        | Yes        | Yes           | No           |
 +---------------+----------+------------+------------+---------------+--------------+
 | *redis*       | Virtual  | Yes        | Yes        | Yes (PUB/SUB) | Yes          |
++---------------+----------+------------+------------+---------------+--------------+
+| *kafka*       | Virtual  | Yes        | Yes [#f1]_ | No            | No           |
++---------------+----------+------------+------------+---------------+--------------+
+| *pgmq*        | Virtual  | Yes        | Yes        | Yes           | No           |
 +---------------+----------+------------+------------+---------------+--------------+
 | *SQS*         | Virtual  | Yes        | Yes [#f1]_ | Yes [#f2]_    | No           |
 +---------------+----------+------------+------------+---------------+--------------+
