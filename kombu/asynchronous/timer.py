@@ -25,6 +25,7 @@ logger = get_logger(__name__)
 
 DEFAULT_MAX_INTERVAL = 2
 EPOCH = datetime.fromtimestamp(0, timezone.utc)
+MIN_PURGE_SIZE = 100
 IS_PYPY = hasattr(sys, 'pypy_version_info')
 
 scheduled = namedtuple('scheduled', ('eta', 'priority', 'entry'))
@@ -98,6 +99,7 @@ class Timer:
         self.max_interval = float(max_interval or DEFAULT_MAX_INTERVAL)
         self.on_error = on_error or self.on_error
         self._queue = []
+        self._purge_size = MIN_PURGE_SIZE
 
     def __enter__(self):
         return self
@@ -164,8 +166,19 @@ class Timer:
         return self.enter_at(entry, time() + float(secs), priority)
 
     def _enter(self, eta, priority, entry, push=heapq.heappush):
+        if len(self._queue) >= self._purge_size:
+            self._purge_canceled()
         push(self._queue, scheduled(eta, priority, entry))
         return entry
+
+    def _purge_canceled(self):
+        # in place, the iterator holds a reference to this list
+        self._queue[:] = [
+            event for event in self._queue if not event.entry.canceled
+        ]
+        heapq.heapify(self._queue)
+        # waiting for the queue to double keeps the cost per entry constant
+        self._purge_size = max(MIN_PURGE_SIZE, len(self._queue) * 2)
 
     def apply_entry(self, entry):
         try:
