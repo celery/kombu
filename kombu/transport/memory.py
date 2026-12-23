@@ -22,6 +22,8 @@ Connection string is in the following format:
 
 """
 
+from __future__ import annotations
+
 from collections import defaultdict
 from queue import Queue
 
@@ -69,8 +71,9 @@ class Channel(virtual.Channel):
 
     def _purge(self, queue):
         q = self._queue_for(queue)
-        size = q.qsize()
-        q.queue.clear()
+        with q.mutex:
+            size = len(q.queue)
+            q.queue.clear()
         return size
 
     def close(self):

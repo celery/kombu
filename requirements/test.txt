@@ -1,4 +1,8 @@
-pytz>dev
-pytest~=7.0.1
-pytest-sugar
-Pyro4
+hypothesis<7
+lupa==2.8
+Pyro4==4.82
+pytest-freezer==0.4.9
+pytest-sugar==1.1.1
+pre-commit==4.6.2
+pytest==9.2.0
+

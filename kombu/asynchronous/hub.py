@@ -1,8 +1,13 @@
 """Event loop implementation."""
 
+from __future__ import annotations
+
 import errno
+import os
+import socket
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from copy import copy
 from queue import Empty
 from time import sleep
 from types import GeneratorType as generator
@@ -19,7 +24,7 @@ from .timer import Timer
 __all__ = ('Hub', 'get_event_loop', 'set_event_loop')
 logger = get_logger(__name__)
 
-_current_loop = None
+_current_loop: Hub | None = None
 
 W_UNKNOWN_EVENT = """\
 Received unknown event %r for fd %r, please contact support!\
@@ -39,12 +44,44 @@ def _dummy_context(*args, **kwargs):
     yield
 
 
-def get_event_loop():
+class _Waker:
+    """Socket pair that lets another thread interrupt the poller.
+
+    Sockets rather than a pipe, as ``select()`` on Windows only accepts
+    sockets.
+    """
+
+    def __init__(self):
+        self.reader, self.writer = socket.socketpair()
+        self.reader.setblocking(False)
+        self.writer.setblocking(False)
+        self.pid = os.getpid()
+
+    def fileno(self):
+        return self.reader.fileno()
+
+    def wake(self):
+        # The hub can be closed already.
+        with suppress(OSError):
+            self.writer.send(b'\0')
+
+    def drain(self):
+        # One read is enough: call_soon() only sends while no wakeup
+        # is pending.
+        with suppress(OSError):
+            self.reader.recv(4096)
+
+    def close(self):
+        self.reader.close()
+        self.writer.close()
+
+
+def get_event_loop() -> Hub | None:
     """Get current event loop object."""
     return _current_loop
 
 
-def set_event_loop(loop):
+def set_event_loop(loop: Hub | None) -> Hub | None:
     """Set the current event loop object."""
     global _current_loop
     _current_loop = loop
@@ -55,6 +92,7 @@ class Hub:
     """Event loop object.
 
     Arguments:
+    ---------
         timer (kombu.asynchronous.Timer): Specify custom timer instance.
     """
 
@@ -80,6 +118,12 @@ class Hub:
         self.on_close = set()
         self._ready = set()
         self._ready_lock = threading.Lock()
+
+        # Lets call_soon() from another thread interrupt the poller,
+        # see _create_waker().
+        self._waker = None
+        self._wake_pending = False
+        self._loop_thread = None
 
         self._running = False
         self._loop = None
@@ -109,13 +153,29 @@ class Hub:
         self._poller = value
 
     def reset(self):
-        self.close()
+        # Unlike close(), keeps the waker: closing it could race with
+        # another thread's write.
+        self._close()
         self._create_poller()
 
     def _create_poller(self):
         self._poller = poll()
         self._register_fd = self._poller.register
         self._unregister_fd = self._poller.unregister
+        if self._waker is not None:
+            self._register_fd(self._waker.fileno(), READ)
+
+    def _create_waker(self):
+        # Created by the loop, so that a hub that never runs holds no
+        # sockets.  A forked child must not share the parent's.
+        if self._waker is not None:
+            self._unregister(self._waker.fileno())
+            self._waker.close()
+        self._waker = _Waker()
+        with self._ready_lock:
+            self._wake_pending = False
+        self.poller.register(self._waker.fileno(), READ)
+        return self._waker
 
     def _close_poller(self):
         if self._poller is not None:
@@ -163,8 +223,13 @@ class Hub:
 
     def add(self, fd, callback, flags, args=(), consolidate=False):
         fd = fileno(fd)
+        poller_flags = flags
+        if fd in self.readers and not (flags & READ):
+            poller_flags |= READ | ERR
+        if fd in self.writers and not (flags & WRITE):
+            poller_flags |= WRITE
         try:
-            self.poller.register(fd, flags)
+            self.poller.register(fd, poller_flags)
         except ValueError:
             self._remove_from_loop(fd)
             raise
@@ -202,6 +267,16 @@ class Hub:
             callback = promise(callback, args)
         with self._ready_lock:
             self._ready.add(callback)
+            # The loop thread checks _ready before polling again, and one
+            # pending wakeup is enough for any number of callbacks.
+            wake = (not self._wake_pending and
+                    threading.get_ident() != self._loop_thread)
+            if wake:
+                self._wake_pending = True
+        if wake:
+            waker = self._waker
+            if waker is not None:
+                waker.wake()
         return callback
 
     def call_later(self, delay, callback, *args):
@@ -251,14 +326,28 @@ class Hub:
             self._ready = set()
             return ready
 
+    def _on_wakeup(self, waker):
+        # Drain first: clearing the flag first could let a wakeup sent
+        # in between be drained here, leaving the flag set for good.
+        waker.drain()
+        with self._ready_lock:
+            self._wake_pending = False
+
     def close(self, *args):
+        self._close()
+        if self._waker is not None:
+            self._waker.close()
+            self._waker = None
+
+    def _close(self):
         [self._unregister(fd) for fd in self.readers]
         self.readers.clear()
         [self._unregister(fd) for fd in self.writers]
         self.writers.clear()
         self.consolidate.clear()
         self._close_poller()
-        for callback in self.on_close:
+        # A callback may remove itself from on_close, so iterate a copy.
+        for callback in list(self.on_close):
             callback(self)
 
         # Complete remaining todo before Hub close
@@ -269,6 +358,10 @@ class Hub:
         todos = self._pop_ready()
         for item in todos:
             item()
+
+        # Clear global event loop variable if this hub is the current loop
+        if _current_loop is self:
+            set_event_loop(None)
 
     def _discard(self, fd):
         fd = fileno(fd)
@@ -287,25 +380,49 @@ class Hub:
                     KeyError=KeyError, READ=READ, WRITE=WRITE, ERR=ERR):
         readers, writers = self.readers, self.writers
         poll = self.poller.poll
+        waker = self._waker
+        if waker is None or waker.pid != os.getpid():
+            waker = self._create_waker()
+        waker_fd = waker.fileno()
         fire_timers = self.fire_timers
         hub_remove = self.remove
         scheduled = self.timer._queue
         consolidate = self.consolidate
         consolidate_callback = self.consolidate_callback
-        on_tick = self.on_tick
         propagate = self.propagate_errors
+        self._loop_thread = threading.get_ident()
+
+        def dispatch(fd, cb, cbargs):
+            if isinstance(cb, generator):
+                try:
+                    next(cb)
+                except OSError as exc:
+                    if exc.errno != errno.EBADF:
+                        raise
+                    hub_remove(fd)
+                except StopIteration:
+                    pass
+                except Exception:
+                    hub_remove(fd)
+                    raise
+            else:
+                try:
+                    cb(*cbargs)
+                except Empty:
+                    pass
 
         while 1:
             todo = self._pop_ready()
-
-            for tick_callback in on_tick:
-                tick_callback()
 
             for item in todo:
                 if item:
                     item()
 
             poll_timeout = fire_timers(propagate=propagate) if scheduled else 1
+
+            for tick_callback in copy(self.on_tick):
+                tick_callback()
+
             #  print('[[[HUB]]]: %s' % (self.repr_active(),))
             if readers or writers:
                 to_consolidate = []
@@ -316,6 +433,9 @@ class Hub:
                     return
 
                 for fd, event in events or ():
+                    if fd == waker_fd:
+                        self._on_wakeup(waker)
+                        continue
                     general_error = False
                     if fd in consolidate and \
                             writers.get(fd) is None:
@@ -323,18 +443,26 @@ class Hub:
                         continue
                     cb = cbargs = None
 
-                    if event & READ:
-                        try:
-                            cb, cbargs = readers[fd]
-                        except KeyError:
-                            self.remove_reader(fd)
-                            continue
-                    elif event & WRITE:
-                        try:
-                            cb, cbargs = writers[fd]
-                        except KeyError:
-                            self.remove_writer(fd)
-                            continue
+                    if event & (READ | WRITE):
+                        # An fd registered for both directions can report
+                        # both bits in one event: run the reader, then the
+                        # writer.  The writer is looked up after the reader
+                        # has run, since the reader may remove or replace it.
+                        if event & READ:
+                            try:
+                                cb, cbargs = readers[fd]
+                            except KeyError:
+                                self.remove_reader(fd)
+                            else:
+                                dispatch(fd, cb, cbargs)
+                        if event & WRITE:
+                            try:
+                                cb, cbargs = writers[fd]
+                            except KeyError:
+                                self.remove_writer(fd)
+                            else:
+                                dispatch(fd, cb, cbargs)
+                        continue
                     elif event & ERR:
                         general_error = True
                     else:
@@ -352,23 +480,7 @@ class Hub:
                         self.remove(fd)
                         continue
 
-                    if isinstance(cb, generator):
-                        try:
-                            next(cb)
-                        except OSError as exc:
-                            if exc.errno != errno.EBADF:
-                                raise
-                            hub_remove(fd)
-                        except StopIteration:
-                            pass
-                        except Exception:
-                            hub_remove(fd)
-                            raise
-                    else:
-                        try:
-                            cb(*cbargs)
-                        except Empty:
-                            pass
+                    dispatch(fd, cb, cbargs)
                 if to_consolidate:
                     consolidate_callback(to_consolidate)
             else:

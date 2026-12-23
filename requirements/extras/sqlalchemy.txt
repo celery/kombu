@@ -1,1 +1,1 @@
-sqlalchemy
+sqlalchemy>=2.0.58,<2.2

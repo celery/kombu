@@ -64,7 +64,76 @@ resources:
     with Connection() as connection:
         # work with connection
 
+.. _debug-logs:
+
+Debug Logs
+==========
+
+Kombu exposes multiple environment variables that control debug logging for connection and channel logs.
+This is useful for situations where you want to debug Kombu or contribute to the project.
+
+If ``KOMBU_LOG_CONNECTION`` is set to 1, debug logs are enabled for connections.
+
+If ``KOMBU_LOG_CHANNEL`` is set to 1, debug logs are enabled for channels.
+
+If ``KOMBU_LOG_DEBUG`` is set to 1, debug logs are enabled for both connections and channels.
+
+Apache Kafka
+============
+
+Install the transport with the ``confluentkafka`` extra.
+
+.. code-block:: console
+
+    $ pip install "kombu[confluentkafka]"
+
+With a Kafka broker listening on ``localhost:9092``, publish a message to
+the ``events`` topic using a queue of the same name.
+
+.. code-block:: python
+
+    from kombu import Connection
+
+    with Connection('confluentkafka://localhost:9092') as conn:
+        with conn.SimpleQueue('events') as queue:
+            queue.put({'event': 'order_created'}, serializer='json')
+
+If the topic does not exist, Kombu requests its creation. The broker must
+allow the client to create topics, or you can create the topic beforehand.
+
+You can also use ``kafka://`` as a shorter name for the same transport.
+See :mod:`kombu.transport.confluentkafka` for the available transport options.
+
 .. _connection-urls:
+
+Celery with SQS
+===============
+SQS broker url doesn't include queue_name_prefix by default.
+So we can use the following code snippet to make it work in celery.
+
+.. code-block:: python
+
+    from celery import Celery
+    def make_celery(app):
+        celery = Celery(
+            app.import_name,
+            broker="sqs://",
+            broker_transport_options={
+                "queue_name_prefix": "{SERVICE_ENV}-{SERVICE_NAME}-"
+            },
+        )
+        task_base = celery.Task
+
+        class ContextTask(task_base):
+            abstract = True
+
+            def __call__(self, *args, **kwargs):
+                with app.app_context():
+                    return task_base.__call__(self, *args, **kwargs)
+
+        celery.Task = ContextTask
+
+        return celery
 
 URLs
 ====
@@ -88,7 +157,7 @@ All of these are valid URLs:
 
     # Using Redis over a Unix socket
     redis+socket:///tmp/redis.sock
-    
+
     # Using Redis sentinel
     sentinel://sentinel1:26379;sentinel://sentinel2:26379
 
@@ -144,7 +213,8 @@ keyword arguments, these are:
 :transport: Default transport if not provided in the URL.
   Can be a string specifying the path to the class. (e.g.
   ``kombu.transport.pyamqp:Transport``), or one of the aliases:
-  ``pyamqp``, ``librabbitmq``, ``redis``, ``qpid``, ``memory``, and so on.
+  ``pyamqp``, ``librabbitmq``, ``redis``, ``qpid``, ``memory``,
+  ``pgmq``, and so on.
 
 :ssl: Use SSL to connect to the server. Default is ``False``.
   Only supported by the amqp and qpid transports.
@@ -187,6 +257,10 @@ Transport Comparison
 +---------------+----------+------------+------------+---------------+--------------+
 | *redis*       | Virtual  | Yes        | Yes        | Yes (PUB/SUB) | Yes          |
 +---------------+----------+------------+------------+---------------+--------------+
+| *kafka*       | Virtual  | Yes        | Yes [#f1]_ | No            | No           |
++---------------+----------+------------+------------+---------------+--------------+
+| *pgmq*        | Virtual  | Yes        | Yes        | Yes           | No           |
++---------------+----------+------------+------------+---------------+--------------+
 | *SQS*         | Virtual  | Yes        | Yes [#f1]_ | Yes [#f2]_    | No           |
 +---------------+----------+------------+------------+---------------+--------------+
 | *zookeeper*   | Virtual  | Yes        | Yes [#f1]_ | No            | Yes          |
@@ -205,3 +279,12 @@ Transport Comparison
          ``supports_fanout`` transport option.
 
 .. [#f3] AMQP Message priority support depends on broker implementation.
+
+Transport Options
+=================
+
+py-amqp
+~~~~~~~
+
+:read_timeout: Timeout for reading data from RabbitMQ.
+:write_timeout: Timeout for writing data to RabbitMQ.
