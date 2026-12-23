@@ -9,7 +9,7 @@
 
 
 :mod:`kombu.simple` is a simple interface to AMQP queueing.
-It is only slightly different from the :class:`~Queue.Queue` class in the
+It is only slightly different from the :class:`~queue.Queue` class in the
 Python Standard Library, which makes it excellent for users with basic
 messaging needs.
 

@@ -24,7 +24,7 @@ see :ref:`custom-pool-groups`.
 The connection pool group
 -------------------------
 
-The connection pools are available as :attr:`kombu.pools.connections`.
+The connection pools are available as :data:`kombu.pools.connections`.
 This is a pool group, which means you give it a connection instance,
 and you get a pool instance back. We have one pool per connection
 instance to support multiple connections in the same app.
@@ -60,7 +60,7 @@ Let's acquire and release a connection:
     Note that this will block forever in case there is a deadlock
     in your code where a connection is not released. There
     is a ``timeout`` argument you can use to safeguard against this
-    (see :meth:`kombu.connection.Resource.acquire`).
+    (see :meth:`kombu.connection.ConnectionPool.acquire`).
 
     If blocking is disabled and there aren't any connections
     left in the pool an :class:`kombu.exceptions.ConnectionLimitExceeded`
@@ -86,9 +86,8 @@ at once you can do that too:
 The producer pool group
 =======================
 
-This is a pool group just like the connections, except
-that it manages :class:`~kombu.Producer` instances
-used to publish messages.
+The :data:`kombu.pools.producers` group manages pools of
+:class:`~kombu.Producer` instances used to publish messages.
 
 Here is an example using the producer pool to publish a message
 to the ``news`` exchange:
