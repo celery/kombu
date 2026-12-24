@@ -63,6 +63,27 @@ class Node:
             handlers = {}
         self.handlers = handlers
 
+    @contextmanager
+    def _convert_pidbox_channel_error(self):
+        """Convert a 405 channel error into :class:`InconsistencyError`.
+
+        A 405 (RESOURCE_LOCKED) means the exclusive pidbox queue is
+        already owned, e.g. by this node's previous connection that the
+        broker has not dropped yet after a reconnect.  The queue is not
+        declared when the consumer is constructed but later, when it
+        starts consuming, so this conversion has to cover both points.
+        """
+        conn = self.mailbox.connection
+        channel_errors = conn.channel_errors if conn else ()
+        try:
+            yield
+        except channel_errors as exc:
+            if getattr(exc, 'code', 0) == 405:
+                raise InconsistencyError(
+                    W_PIDBOX_IN_USE.format(node=self)
+                ) from exc
+            raise
+
     def Consumer(self, channel=None, no_ack=True, accept=None, **options):
         queue = self.mailbox.get_queue(self.hostname)
 
@@ -71,20 +92,12 @@ class Node:
                 warnings.warn(W_PIDBOX_IN_USE.format(node=self))
         queue.on_declared = verify_exclusive
 
-        conn = self.mailbox.connection
-        channel_errors = conn.channel_errors if conn else ()
-        try:
+        with self._convert_pidbox_channel_error():
             return Consumer(
                 channel or self.channel, [queue], no_ack=no_ack,
                 accept=self.mailbox.accept if accept is None else accept,
                 **options
             )
-        except channel_errors as exc:
-            if getattr(exc, 'code', 0) == 405:
-                raise InconsistencyError(
-                    W_PIDBOX_IN_USE.format(node=self)
-                ) from exc
-            raise
 
     def handler(self, fun):
         self.handlers[fun.__name__] = fun
@@ -97,7 +110,8 @@ class Node:
         consumer = self.Consumer(channel=channel,
                                  callbacks=[callback or self.handle_message],
                                  on_decode_error=self.on_decode_error)
-        consumer.consume()
+        with self._convert_pidbox_channel_error():
+            consumer.consume()
         return consumer
 
     def dispatch(self, method, arguments=None,
