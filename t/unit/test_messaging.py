@@ -197,6 +197,75 @@ class test_Producer:
         p.publish('hello', exchange=Exchange('foo'), delivery_mode='transient')
         assert p._channel.basic_publish.call_args[1]['exchange'] == 'foo'
 
+    def test_publish_empty_exchange_uses_anonymous_exchange(self):
+        p = self.connection.Producer(exchange=self.exchange)
+        p.channel = Mock()
+        p.channel.connection.client.declared_entities = set()
+        p.publish('hello', exchange='', routing_key='target')
+        kwargs = p._channel.basic_publish.call_args[1]
+        assert kwargs['exchange'] == ''
+        assert kwargs['routing_key'] == 'target'
+
+    def test_publish_exchange_none_uses_producer_exchange(self):
+        p = self.connection.Producer(exchange=self.exchange)
+        p.channel = Mock()
+        p.channel.connection.client.declared_entities = set()
+        p.publish('hello', exchange=None)
+        assert p._channel.basic_publish.call_args[1]['exchange'] == 'foo'
+
+    def test_publish_empty_exchange_delivers_to_queue_by_name(self):
+        with Connection('memory://') as conn:
+            channel = conn.default_channel
+            events = Exchange('events', type='direct')
+            bound = Queue('bound', events, routing_key='target')(channel)
+            target = Queue(
+                'target', Exchange(''), routing_key='target',
+            )(channel)
+            bound.declare()
+            target.declare()
+
+            producer = Producer(conn, exchange=events)
+            producer.publish('hello', exchange='', routing_key='target')
+            assert target.get() is not None
+            assert bound.get() is None
+
+    @pytest.mark.parametrize('make_declare', [list, tuple, set, iter])
+    def test_publish_accepts_any_declare_iterable(self, make_declare):
+        p = self.connection.Producer(exchange=self.exchange)
+        p.maybe_declare = Mock()
+        queue = Queue('q')
+        p.publish('hello', declare=make_declare([queue]))
+        declared = [c[0][0] for c in p.maybe_declare.call_args_list]
+        assert queue in declared
+        assert self.exchange in declared
+
+    def test_publish_does_not_mutate_declare_list(self):
+        p = self.connection.Producer(exchange=self.exchange)
+        p.maybe_declare = Mock()
+        queues = [Queue('q')]
+        p.publish('hello', declare=queues)
+        assert queues == [Queue('q')]
+        assert self.exchange not in queues
+        declared = [c[0][0] for c in p.maybe_declare.call_args_list]
+        assert self.exchange in declared
+
+    def test_publish_declare_tuple_and_set_unchanged(self):
+        p = self.connection.Producer(exchange=self.exchange)
+        p.maybe_declare = Mock()
+        as_tuple = (Queue('q'),)
+        as_set = {Queue('q2')}
+        p.publish('hello', declare=as_tuple)
+        p.publish('hello', declare=as_set)
+        assert as_tuple == (Queue('q'),)
+        assert as_set == {Queue('q2')}
+
+    def test_publish_empty_exchange_with_default_exchange_producer(self):
+        p = self.connection.Producer()
+        p.channel = Mock()
+        p.channel.connection.client.declared_entities = set()
+        p.publish('hello', exchange='', routing_key='target', declare=())
+        assert p._channel.basic_publish.call_args[1]['exchange'] == ''
+
     def test_publish_with_expiration(self):
         p = self.connection.Producer()
         p.channel = Mock()
