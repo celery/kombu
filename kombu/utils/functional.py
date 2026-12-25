@@ -66,8 +66,8 @@ class LRUCache(UserDict):
 
     def __getitem__(self, key):
         with self.mutex:
-            value = self[key] = self.data.pop(key)
-            return value
+            self.data.move_to_end(key)
+            return self.data[key]
 
     def update(self, *args, **kwargs):
         with self.mutex:

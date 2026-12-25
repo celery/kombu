@@ -103,6 +103,16 @@ class test_LRUCache:
         x[7] = 7
         assert list(x.keys()) == [3, 6, 7]
 
+    def test_getitem_keeps_the_stored_key(self):
+        cache = LRUCache(limit=2)
+        cache[b'key'] = 'value'
+
+        with memoryview(b'key') as lookup:
+            assert cache[lookup] == 'value'
+
+        # Releasing the temporary view must not invalidate the stored key.
+        assert cache[b'key'] == 'value'
+
     def test_setitem_existing_key_does_not_evict(self):
         x = LRUCache(limit=3)
         x['a'], x['b'], x['c'] = 1, 2, 3
