@@ -120,9 +120,22 @@ class Resource:
 
         This can be used in case of defective resources.
         """
+        was_dirty = False
         if self.limit:
-            self._dirty.discard(resource)
-        self.close_resource(resource)
+            try:
+                self._dirty.remove(resource)
+            except KeyError:
+                pass
+            else:
+                was_dirty = True
+        try:
+            self.close_resource(resource)
+        finally:
+            if was_dirty and self.limit and not self._closed:
+                # Replenish the freed slot so blocking acquire(block=True)
+                # callers do not stall or deadlock on an empty queue.
+                if (self._resource.qsize() + len(self._dirty)) < self.limit:
+                    self._resource.put_nowait(self.new())
 
     def release(self, resource):
         if self.limit:
