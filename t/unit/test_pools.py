@@ -49,6 +49,75 @@ class test_ProducerPool:
 
         self.connections.replace.assert_called_once()
 
+    def test_exception_replaces_connection_without_returning_closed(self):
+        connections = Connection('memory://').Pool(limit=1)
+        pool = self.Pool(connections, limit=1)
+
+        with pytest.raises(OSError, match='publish failed'):
+            with pool.acquire(block=True) as producer:
+                first_conn = producer.connection
+                first_conn.connect()
+                raise OSError('publish failed')
+
+        assert first_conn._closed is True
+        assert connections._resource.qsize() == 1
+        assert not connections._dirty
+        assert pool._resource.qsize() == 1
+        assert not pool._dirty
+
+        # Re-acquiring from the connection pool yields a fresh usable instance.
+        with connections.acquire(block=True) as second_conn:
+            assert second_conn is not first_conn
+            assert not second_conn._closed
+            channel = second_conn.channel()
+            channel.close()
+
+        # Re-acquiring from the producer pool gets a fresh connection too.
+        with pool.acquire(block=True) as producer:
+            assert producer.connection is not first_conn
+            assert not producer.connection._closed
+            producer.publish({'ok': True}, routing_key='test')
+
+    def test_exception_with_unlimited_connection_pool_closes_once(self):
+        connections = Connection('memory://').Pool(limit=None)
+        pool = self.Pool(connections, limit=1)
+        close_calls = []
+
+        with pytest.raises(OSError, match='publish failed'):
+            with pool.acquire(block=True) as producer:
+                conn = producer.connection
+                orig_close = conn._close
+
+                def tracked_close():
+                    close_calls.append(conn)
+                    return orig_close()
+
+                conn._close = tracked_close
+                raise OSError('publish failed')
+
+        assert len(close_calls) == 1
+        assert pool._resource.qsize() == 1
+        assert not pool._dirty
+
+    def test_closed_connection_is_replaced_on_producer_normal_exit(self):
+        connections = Connection('memory://').Pool(limit=1)
+        pool = self.Pool(connections, limit=1)
+
+        with pool.acquire(block=True) as producer:
+            first_conn = producer.connection
+            first_conn.connect()
+            first_conn.close()
+
+        assert first_conn._closed is True
+        assert connections._resource.qsize() == 1
+        assert not connections._dirty
+
+        with connections.acquire(block=True) as second_conn:
+            assert second_conn is not first_conn
+            assert not second_conn._closed
+            channel = second_conn.channel()
+            channel.close()
+
     def test_prepare_release_connection_on_error(self):
         pp = Mock()
         p = pp.return_value = Mock()

@@ -438,10 +438,19 @@ class Producer:
         exc_tb: TracebackType | None
     ) -> None:
         # In case the connection is part of a pool it needs to be
-        # replaced in case of an exception
-        if self.__connection__ is not None and exc_type is not None:
-            if isinstance(self.__connection__, PooledConnection):
-                self.__connection__._pool.replace(self.__connection__)
+        # replaced in case of an exception (or if it was explicitly closed),
+        # without releasing the closed connection back into the pool.
+        if (
+            isinstance(self.__connection__, PooledConnection)
+            and (exc_type is not None or self.__connection__._closed is True)
+        ):
+            conn = self.__connection__
+            self.__connection__ = None
+            try:
+                conn._pool.replace(conn)
+            finally:
+                self.release()
+            return
 
         self.release()
 

@@ -1153,8 +1153,9 @@ class PooledConnection(Connection):
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if exc_type is not None and self._pool.limit:
+        if (exc_type is not None or self._closed is True) and self._pool.limit:
             self._pool.replace(self)
+            return None
         return super().__exit__(exc_type, exc_val, exc_tb)
 
 

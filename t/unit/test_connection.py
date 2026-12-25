@@ -1340,11 +1340,12 @@ class ResourceCase:
     def test_replace_when_limit(self):
         P = self.create_resource(10)
         r = P.acquire()
-        P._dirty = Mock()
         P.close_resource = Mock()
 
+        self.assert_state(P, 9, 1)
         P.replace(r)
-        P._dirty.discard.assert_called_with(r)
+        self.assert_state(P, 10, 0)
+        assert r not in P._dirty
         P.close_resource.assert_called_with(r)
 
     def test_replace_no_limit(self):
@@ -1354,8 +1355,71 @@ class ResourceCase:
         P.close_resource = Mock()
 
         P.replace(r)
+        P._dirty.remove.assert_not_called()
         P._dirty.discard.assert_not_called()
         P.close_resource.assert_called_with(r)
+
+    def test_replace_wakes_blocking_acquire(self):
+        P = self.create_resource(1)
+        r1 = P.acquire(block=True)
+        self.assert_state(P, 0, 1)
+
+        acquired = []
+        started = threading.Event()
+
+        def waiter():
+            started.set()
+            acquired.append(P.acquire(block=True))
+
+        thread = threading.Thread(target=waiter, daemon=True)
+        thread.start()
+        started.wait(timeout=2)
+        time.sleep(0.01)
+
+        P.replace(r1)
+        thread.join(timeout=2)
+
+        assert not thread.is_alive(), 'blocking acquire deadlocked after replace()'
+        assert len(acquired) == 1
+        assert acquired[0] is not r1
+        acquired[0].release()
+        self.assert_state(P, 1, 0)
+
+    def test_replace_idempotent_does_not_exceed_limit(self):
+        P = self.create_resource(1)
+        r = P.acquire()
+        P.replace(r)
+        P.replace(r)
+        self.assert_state(P, 1, 0)
+
+    def test_replace_respects_shrunk_limit(self):
+        P = self.create_resource(2)
+        r1 = P.acquire()
+        r2 = P.acquire()
+        P.resize(1, ignore_errors=True)
+        self.assert_state(P, 0, 2)
+
+        P.replace(r1)
+        self.assert_state(P, 0, 1)
+        r2.release()
+        self.assert_state(P, 1, 0)
+
+    def test_replace_replenishes_when_close_raises(self):
+        P = self.create_resource(1)
+        r = P.acquire()
+        P.close_resource = Mock(side_effect=OSError('close failed'))
+
+        with pytest.raises(OSError, match='close failed'):
+            P.replace(r)
+        self.assert_state(P, 1, 0)
+
+    def test_replace_on_closed_pool_does_not_replenish(self):
+        P = self.create_resource(1)
+        r = P.acquire()
+        P.force_close_all()
+
+        P.replace(r)
+        self.assert_state(P, 0, 0)
 
     def test_interface_prepare(self):
         x = xResource()
@@ -1484,6 +1548,91 @@ class test_ConnectionPool(ResourceCase):
         with P.acquire() as connection:
             # The connection should be closed
             assert not connection.connected
+
+    def test_exception_replaces_connection_with_usable_instance(self):
+        pool = Connection('memory://').Pool(limit=1)
+
+        with pytest.raises(RuntimeError):
+            with pool.acquire(block=True) as first:
+                first.connect()
+                assert first.connected
+                raise RuntimeError('connection error')
+
+        assert first._closed is True
+        self.assert_state(pool, 1, 0)
+
+        # Next acquisition must return a fresh, usable connection rather than
+        # the closed instance (whose .connection is None and .channel() fails).
+        with pool.acquire(block=True) as second:
+            assert second is not first
+            assert not second._closed
+            assert not second.connected
+            assert second.connection is not None
+            channel = second.channel()
+            channel.close()
+
+        self.assert_state(pool, 1, 0)
+
+    def test_closed_connection_is_replaced_on_normal_exit(self):
+        pool = Connection('memory://').Pool(limit=1)
+
+        with pool.acquire(block=True) as first:
+            first.connect()
+            first.close()
+
+        assert first._closed is True
+        self.assert_state(pool, 1, 0)
+
+        with pool.acquire(block=True) as second:
+            assert second is not first
+            assert not second._closed
+            channel = second.channel()
+            channel.close()
+
+        self.assert_state(pool, 1, 0)
+
+    @pytest.mark.parametrize('catch_inner', [False, True])
+    def test_nested_producer_exception_does_not_overfill_or_return_closed(
+        self, catch_inner,
+    ):
+        pool = Connection('memory://').Pool(limit=1)
+
+        if catch_inner:
+            with pool.acquire(block=True) as first:
+                first.connect()
+                try:
+                    with first.Producer():
+                        raise OSError('publish failed')
+                except OSError:
+                    pass
+        else:
+            with pytest.raises(OSError, match='publish failed'):
+                with pool.acquire(block=True) as first:
+                    first.connect()
+                    with first.Producer():
+                        raise OSError('publish failed')
+
+        assert first._closed is True
+        self.assert_state(pool, 1, 0)
+
+        with pool.acquire(block=True) as second:
+            assert second is not first
+            assert not second._closed
+            channel = second.channel()
+            channel.close()
+
+        self.assert_state(pool, 1, 0)
+
+    def test_exception_closes_connection_when_pool_unlimited(self):
+        pool = Connection('memory://').Pool(limit=None)
+
+        with pytest.raises(RuntimeError):
+            with pool.acquire() as conn:
+                conn.connect()
+                raise RuntimeError('connection error')
+
+        assert conn._closed is True
+        self.assert_state(pool, 0, 0)
 
 
 class test_ChannelPool(ResourceCase):
