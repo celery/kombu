@@ -190,11 +190,13 @@ if pyro is not None:
             del self.queues[queue]
 
         def purge(self, queue):
+            count = 0
             while True:
                 try:
-                    self.queues[queue].get(blocking=False)
+                    self.queues[queue].get(block=False)
                 except Empty:
-                    break
+                    return count
+                count += 1
 
 
 # launch a Kombu Broker daemon with the command:

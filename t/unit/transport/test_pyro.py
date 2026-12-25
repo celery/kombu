@@ -5,6 +5,7 @@ import socket
 import pytest
 
 from kombu import Connection, Consumer, Exchange, Producer, Queue
+from kombu.transport import pyro
 
 pytest.importorskip('Pyro4')
 
@@ -98,3 +99,16 @@ class test_PyroTransport:
         x = chan._queue_for('foo')
         assert x
         assert chan._queue_for('foo') is x
+
+
+class test_KombuBroker:
+
+    def test_purge(self):
+        broker = pyro.KombuBroker()
+        broker.new_queue('foo')
+        broker.put('foo', 'message1')
+        broker.put('foo', 'message2')
+
+        assert broker.purge('foo') == 2
+        assert broker.size('foo') == 0
+        assert broker.purge('foo') == 0
