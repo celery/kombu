@@ -2611,6 +2611,25 @@ class test_Channel:
             call(25, transport.cycle.maybe_check_subclient_health),
         ])
 
+    @pytest.mark.parametrize('reauth_check_interval', [0, -5, None])
+    def test_register_with_event_loop__reauth_interval_falls_back(
+            self, reauth_check_interval):
+        """A non-positive ``reauth_check_interval`` falls back to 10 seconds,
+        as a 0 second repeating timer would busy-spin the event loop."""
+        transport = self.connection.transport
+        transport.cycle = Mock(name='cycle')
+        transport.cycle.fds = {}
+        conn = Mock(name='conn')
+        conn.client = Mock(
+            name='client',
+            transport_options={
+                'reauth_check_interval': reauth_check_interval,
+            },
+        )
+        loop = Mock(name='loop')
+        redis.Transport.register_with_event_loop(transport, conn, loop)
+        loop.call_repeatedly.assert_any_call(10, transport.cycle.maybe_reauth)
+
     def test_cycle__on_connection_disconnect__poller_ValueError(self):
         """MultiChannelPoller._on_connection_disconnect swallows ValueError.
 
