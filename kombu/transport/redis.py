@@ -2688,14 +2688,18 @@ class Transport(virtual.Transport):
             'health_check_interval',
             DEFAULT_HEALTH_CHECK_INTERVAL
         )
-        cycle._subclient_health_tref = loop.call_repeatedly(
-            health_check_interval,
-            cycle.maybe_check_subclient_health
-        )
-        cycle._brpop_health_tref = loop.call_repeatedly(
-            health_check_interval,
-            cycle.maybe_check_brpop_health
-        )
+        if health_check_interval > 0:
+            cycle._subclient_health_tref = loop.call_repeatedly(
+                health_check_interval,
+                cycle.maybe_check_subclient_health
+            )
+            cycle._brpop_health_tref = loop.call_repeatedly(
+                health_check_interval,
+                cycle.maybe_check_brpop_health
+            )
+        else:
+            cycle._subclient_health_tref = None
+            cycle._brpop_health_tref = None
         reauth_check_interval = connection.client.transport_options.get(
             'reauth_check_interval',
             DEFAULT_REAUTH_CHECK_INTERVAL
