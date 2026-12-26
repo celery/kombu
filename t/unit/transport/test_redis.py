@@ -2611,6 +2611,38 @@ class test_Channel:
             call(25, transport.cycle.maybe_check_subclient_health),
         ])
 
+    @pytest.mark.parametrize('health_check_interval', [0, -5])
+    def test_register_with_event_loop__non_positive_health_check_disables_timers(
+            self, health_check_interval):
+        """``health_check_interval <= 0`` disables the periodic pub/sub and
+        BRPOP health checks instead of scheduling 0s repeating timers that
+        busy-spin the event loop."""
+        transport = self.connection.transport
+        transport.cycle = Mock(name='cycle')
+        transport.cycle.fds = {}
+        old_subclient_tref = Mock(name='old_subclient_tref')
+        old_brpop_tref = Mock(name='old_brpop_tref')
+        transport.cycle._subclient_health_tref = old_subclient_tref
+        transport.cycle._brpop_health_tref = old_brpop_tref
+        conn = Mock(name='conn')
+        conn.client = Mock(
+            name='client',
+            transport_options={'health_check_interval': health_check_interval},
+        )
+        loop = Mock(name='loop')
+        redis.Transport.register_with_event_loop(transport, conn, loop)
+
+        old_subclient_tref.cancel.assert_called_once()
+        old_brpop_tref.cancel.assert_called_once()
+        assert transport.cycle._subclient_health_tref is None
+        assert transport.cycle._brpop_health_tref is None
+        loop.call_repeatedly.assert_has_calls([
+            call(10, transport.cycle.maybe_restore_messages),
+            call(10, transport.cycle.maybe_reauth),
+            call(1, transport.cycle.maybe_refresh_binding_expiry),
+        ])
+        assert loop.call_repeatedly.call_count == 3
+
     def test_cycle__on_connection_disconnect__poller_ValueError(self):
         """MultiChannelPoller._on_connection_disconnect swallows ValueError.
 
