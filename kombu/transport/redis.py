@@ -85,7 +85,8 @@ Transport Options
   streaming re-authentication tokens (emitted by a
   ``redis.credentials.StreamingCredentialProvider`` such as the Entra ID /
   IAM providers) onto the long-lived BRPOP and pub/sub connections held by
-  the transport. Defaults to ``10``. See :meth:`Channel.maybe_reauth`.
+  the transport. Defaults to ``10``, which is also used for values of
+  ``0`` or less. See :meth:`Channel.maybe_reauth`.
 * ``retry_on_timeout``
 * ``priority_steps``
 * ``client_name``: (str) The name to use when connecting to Redis server.
@@ -2700,6 +2701,9 @@ class Transport(virtual.Transport):
             'reauth_check_interval',
             DEFAULT_REAUTH_CHECK_INTERVAL
         )
+        # A 0 second repeating timer would busy-spin the event loop.
+        if not reauth_check_interval or reauth_check_interval <= 0:
+            reauth_check_interval = DEFAULT_REAUTH_CHECK_INTERVAL
         cycle._reauth_tref = loop.call_repeatedly(
             reauth_check_interval,
             cycle.maybe_reauth
