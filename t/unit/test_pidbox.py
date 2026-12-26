@@ -246,6 +246,47 @@ class test_Mailbox:
             with pytest.raises(AccessRefusedError):
                 self.node.Consumer()
 
+    def test_Node_listen_resource_locked_on_declare_raises_inconsistency(self):
+        # The pidbox queue is declared when the consumer starts
+        # consuming, not when it is constructed, so a 405 raised by
+        # consume() must be converted just like one from Consumer().
+        base_channel_error = self.connection.channel_errors[0]
+
+        class ResourceLockedChannelError(base_channel_error):
+            code = 405
+
+            def __str__(self):
+                return (
+                    "RESOURCE_LOCKED - cannot obtain exclusive access to "
+                    "locked queue 'pidbox': already using this queue"
+                )
+
+        with patch('kombu.pidbox.Consumer') as MockConsumer:
+            MockConsumer.return_value.consume.side_effect = (
+                ResourceLockedChannelError()
+            )
+            with pytest.raises(InconsistencyError, match='already using'):
+                self.node.listen()
+
+    def test_Node_listen_other_channel_error_propagates(self):
+        base_channel_error = self.connection.channel_errors[0]
+
+        class AccessRefusedError(base_channel_error):
+            code = 403
+
+        with patch('kombu.pidbox.Consumer') as MockConsumer:
+            MockConsumer.return_value.consume.side_effect = (
+                AccessRefusedError()
+            )
+            with pytest.raises(AccessRefusedError):
+                self.node.listen()
+
+    def test_Node_listen_returns_consumer(self):
+        with patch('kombu.pidbox.Consumer') as MockConsumer:
+            consumer = self.node.listen()
+            assert consumer is MockConsumer.return_value
+            MockConsumer.return_value.consume.assert_called_once_with()
+
     def test_Node_consumer_multiple_listeners(self):
         warnings.resetwarnings()
         consumer = self.node.Consumer()
