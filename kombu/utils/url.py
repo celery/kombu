@@ -46,7 +46,7 @@ def parse_url(url):
                 if query[key] is None:
                     logger.warning('Defaulting to insecure SSL behaviour.')
 
-            if 'ssl' not in query:
+            if not isinstance(query.get('ssl'), dict):
                 query['ssl'] = {}
 
             query['ssl'][key] = query[key]
