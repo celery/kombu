@@ -153,3 +153,28 @@ class test_dumps_loads:
         assert loads(
             str_to_bytes(dumps({'x': 'z'})),
             decode_bytes=True) == {'x': 'z'}
+
+    @pytest.mark.parametrize('type_', [[], {}, None, 1])
+    def test_loads_invalid_type_marker(self, type_):
+        with pytest.raises(ValueError, match='Unsupported type'):
+            loads(dumps({'__type__': type_, '__value__': 'x'}))
+
+    def test_loads_unsupported_type_names_the_marker(self):
+        with pytest.raises(ValueError) as excinfo:
+            loads(dumps({'__type__': 'nope', '__value__': 'x'}))
+        assert excinfo.value.args == (
+            'Unsupported type', 'nope', {'__type__': 'nope', '__value__': 'x'})
+
+    @pytest.mark.parametrize('type_,value', [
+        ('bytes', 1),
+        ('base64', None),
+        ('datetime', 1),
+        ('date', []),
+        ('time', {}),
+        ('decimal', {}),
+        ('uuid', 'x'),
+        ('uuid', {'unknown': 'x'}),
+    ])
+    def test_loads_invalid_value(self, type_, value):
+        with pytest.raises(ValueError, match='Invalid value'):
+            loads(dumps({'__type__': type_, '__value__': value}))

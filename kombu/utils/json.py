@@ -66,11 +66,15 @@ def dumps(
 def object_hook(o: dict):
     """Hook function to perform custom deserialization."""
     if o.keys() == {"__type__", "__value__"}:
-        decoder = _decoders.get(o["__type__"])
-        if decoder:
+        marker = o["__type__"]
+        # The marker comes from the message, so it may not even be hashable.
+        decoder = _decoders.get(marker) if isinstance(marker, str) else None
+        if decoder is None:
+            raise ValueError("Unsupported type", marker, o)
+        try:
             return decoder(o["__value__"])
-        else:
-            raise ValueError("Unsupported type", type, o)
+        except (AttributeError, TypeError) as exc:
+            raise ValueError("Invalid value for type", marker, o) from exc
     else:
         return o
 
