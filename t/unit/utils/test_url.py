@@ -79,6 +79,10 @@ def test_ssl_parameters():
 
     kombu.utils.url.ssl_available = True
 
+    # A plain ssl flag alongside ssl_* parameters must not raise.
+    kwargs = parse_url(url + 'ssl=true&ssl_cert_reqs=required')
+    assert kwargs['ssl'] == {'ssl_cert_reqs': ssl.CERT_REQUIRED}
+
 
 @pytest.mark.parametrize('query_param,ssl_available,expected', [
     ('CERT_REQUIRED', True, ssl.CERT_REQUIRED),
