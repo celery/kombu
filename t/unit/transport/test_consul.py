@@ -83,3 +83,30 @@ class test_Consul:
     def test_put(self):
         self.consul.kv.put.return_value = True
         assert self.channel._put('myqueue', 'mydata') is None
+
+    def test_delete_queue_destroys_session_once(self):
+        self.consul.kv.put.return_value = True
+        self.channel._new_queue('myqueue')
+        self.channel.queues['myqueue']['session_id'] = '123456'
+
+        self.channel._delete('myqueue')
+
+        self.consul.session.destroy.assert_called_once_with('123456')
+        assert 'myqueue' not in self.channel.queues
+
+    def test_purge_forgets_destroyed_session(self):
+        self.consul.kv.put.return_value = True
+        self.consul.session.create.return_value = 'new'
+        self.channel.queues['myqueue']['session_id'] = 'old'
+
+        self.channel._purge('myqueue')
+        self.channel._acquire_lock('myqueue')
+
+        self.consul.session.renew.assert_not_called()
+        assert self.channel.queues['myqueue']['session_id'] == 'new'
+
+    def test_purge_unknown_queue(self):
+        self.channel._purge('unknown')
+
+        self.consul.session.destroy.assert_not_called()
+        assert 'unknown' not in self.channel.queues

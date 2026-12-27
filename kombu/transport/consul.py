@@ -191,8 +191,11 @@ class Channel(virtual.Channel):
         ---------
             queue (str): The name of the Queue.
         """
-        logger.debug('Destroying session %s', self.queues[queue]['session_id'])
-        self.client.session.destroy(self.queues[queue]['session_id'])
+        session_id = self.queues.get(queue, {}).pop('session_id', None)
+        if session_id is None:
+            return
+        logger.debug('Destroying session %s', session_id)
+        self.client.session.destroy(session_id)
 
     def _new_queue(self, queue, **_):
         self.queues[queue] = {'session_id': None}
