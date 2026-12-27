@@ -72,11 +72,13 @@ class TokenBucket:
 
         Returns
         -------
-            float: the time in seconds.
+            float: the time in seconds, or infinity if the bucket needs
+                more tokens and the fill rate is zero.
         """
-        _tokens = self._get_tokens()
-        tokens = max(tokens, _tokens)
-        return (tokens - _tokens) / self.fill_rate
+        available = self._get_tokens()
+        if self.fill_rate == 0:
+            return 0.0 if tokens <= available else float('inf')
+        return (max(tokens, available) - available) / self.fill_rate
 
     def _get_tokens(self):
         # The timestamp must advance even when the bucket is already full,
