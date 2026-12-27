@@ -80,6 +80,14 @@ def test_ssl_parameters():
     kombu.utils.url.ssl_available = True
 
 
+def test_ssl_parameters_with_ssl_flag():
+    kwargs = parse_url(
+        'rediss://user:password@host:6379/0?ssl=true&ssl_cert_reqs=required'
+    )
+    assert kwargs['transport'] == 'rediss'
+    assert kwargs['ssl'] == {'ssl_cert_reqs': ssl.CERT_REQUIRED}
+
+
 @pytest.mark.parametrize('query_param,ssl_available,expected', [
     ('CERT_REQUIRED', True, ssl.CERT_REQUIRED),
     ('CERT_OPTIONAL', True, ssl.CERT_OPTIONAL),
