@@ -9,6 +9,14 @@ from kombu.utils import limits
 
 class test_TokenBucket:
 
+    def test_expected_time_without_refill(self):
+        bucket = limits.TokenBucket(fill_rate=0, capacity=2)
+
+        assert bucket.expected_time(2) == 0.0
+        assert bucket.can_consume()
+        assert bucket.expected_time(2) == float('inf')
+        assert bucket.expected_time() == 0.0
+
     def test_can_consume_does_not_double_admit_after_idle(self):
         clock = [1000.0]
         with patch.object(limits, 'monotonic', lambda: clock[0]):
