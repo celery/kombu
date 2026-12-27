@@ -140,8 +140,8 @@ class test__epoll:
         ep._epoll.unregister.side_effect = exc_type('oops')
         ep.unregister(5)
 
-    @pytest.mark.parametrize('err_no', [errno.ENOENT, errno.EPERM])
-    def test_unregister_silences_enoent_and_eperm(self, ep, err_no):
+    @pytest.mark.parametrize('err_no', [errno.ENOENT, errno.EPERM, errno.EBADF])
+    def test_unregister_silences_enoent_eperm_and_ebadf(self, ep, err_no):
         ep._epoll.unregister.side_effect = _make_oserror(err_no)
         ep.unregister(5)
 
