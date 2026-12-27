@@ -92,7 +92,7 @@ class _epoll:
         except (ValueError, KeyError, TypeError):
             pass
         except OSError as exc:
-            if getattr(exc, 'errno', None) not in (errno.ENOENT, errno.EPERM):
+            if getattr(exc, 'errno', None) not in (errno.ENOENT, errno.EPERM, errno.EBADF):
                 raise
 
     def poll(self, timeout):
