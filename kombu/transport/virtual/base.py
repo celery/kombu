@@ -551,11 +551,16 @@ class Channel(AbstractChannel, base.StdChannel):
         """Delete queue."""
         if if_empty and self._size(queue):
             return
-        for exchange, routing_key, args in self.state.queue_bindings(queue):
+        bindings = list(self.state.queue_bindings(queue))
+        for exchange, routing_key, args in bindings:
             meta = self.typeof(exchange).prepare_bind(
                 queue, exchange, routing_key, args,
             )
             self._delete(queue, exchange, *meta, **kwargs)
+        if not bindings:
+            # A queue that is only reached through the default exchange
+            # has no bindings, but it still has to be deleted.
+            self._delete(queue, '', '', None, **kwargs)
         self.state.queue_bindings_delete(queue)
 
     def after_reply_message_received(self, queue):
