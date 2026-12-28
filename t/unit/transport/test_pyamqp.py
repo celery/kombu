@@ -274,6 +274,12 @@ class test_pyamqp:
         conn.server_properties = {'product': 'RabbitMQ', 'version': '4.0.0'}
         assert t.qos_semantics_matches_spec(conn) is True
 
+        # RabbitMQ 4.0 build with metadata after '+' (celery/celery#9161)
+        conn.server_properties = {
+            'product': 'RabbitMQ', 'version': '4.0.0+beta.2.6.g65c3daf',
+        }
+        assert t.qos_semantics_matches_spec(conn) is True
+
         # RabbitMQ 4.x future version: still True
         conn.server_properties = {'product': 'RabbitMQ', 'version': '4.2.1'}
         assert t.qos_semantics_matches_spec(conn) is True
