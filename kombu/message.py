@@ -197,7 +197,9 @@ class Message:
             The return value is memoized, use `_decode` to force
             re-evaluation.
         """
-        if not self._decoded_cache:
+        # Compare with None: an empty body like {} or [] decodes to a
+        # falsy value, and that must be cached too.
+        if self._decoded_cache is None:
             self._decoded_cache = self._decode()
         return self._decoded_cache
 
@@ -213,7 +215,7 @@ class Message:
     @property
     def payload(self):
         """The decoded message body."""
-        return self._decoded_cache if self._decoded_cache else self.decode()
+        return self._decoded_cache if self._decoded_cache is not None else self.decode()
 
     def __repr__(self):
         return '<{} object at {:#x} with details {!r}>'.format(

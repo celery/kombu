@@ -23,6 +23,26 @@ class test_Message:
         m._decode = Mock()
         assert m.decode() is decode.return_value
 
+    @pytest.mark.parametrize('value', [{}, [], 0, False, ''])
+    def test_decode_caches_falsy_value(self, value):
+        m = Message('body', channel=Mock())
+        m._decode = Mock(name='_decode', return_value=value)
+        first = m.decode()
+        assert first == value
+        assert m.decode() is first
+        assert m.payload is first
+        m._decode.assert_called_once_with()
+
+    @pytest.mark.parametrize('body', [b'{}', b'[]'])
+    def test_payload_returns_same_object_for_empty_body(self, body):
+        m = Message(body, channel=Mock(),
+                    content_type='application/json',
+                    content_encoding='utf-8')
+        payload = m.payload
+        assert not payload
+        assert m.payload is payload
+        assert m.decode() is payload
+
     def test_reraise_error(self):
         m = Message('body', channel=Mock())
         callback = Mock(name='callback')
