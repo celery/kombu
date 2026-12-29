@@ -78,6 +78,7 @@ try:
 
 except ImportError:
     confluent_kafka = None
+    KafkaException = Exception
     KAFKA_CONNECTION_ERRORS = KAFKA_CHANNEL_ERRORS = ()
 
 from kombu.log import get_logger
