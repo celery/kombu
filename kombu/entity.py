@@ -418,7 +418,11 @@ class Queue(MaybeChannelBound):
             * direct exchange
 
                 Matches if the routing key property of the message and
-                the :attr:`routing_key` attribute are identical.
+                the :attr:`routing_key` attribute are identical. For the
+                default exchange (empty name), the broker binds the queue
+                using its name as the binding key. To send to this queue
+                through the default exchange, publish with the queue name
+                as the message's routing key.
 
             * fanout exchange
 
