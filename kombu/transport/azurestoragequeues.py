@@ -168,7 +168,7 @@ class Channel(virtual.Channel):
     def _purge(self, queue):
         """Delete all current messages in a queue."""
         q = self._ensure_queue(queue)
-        n = self._size(queue)
+        n = q.get_queue_properties().approximate_message_count
         q.clear_messages()
         return n
 
