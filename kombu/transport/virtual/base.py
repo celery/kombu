@@ -328,6 +328,9 @@ class QoS:
 class Message(base.Message):
     """Message object."""
 
+    #: name of the queue this delivery was taken from.
+    delivery_queue = None
+
     def __init__(self, payload, channel=None, **kwargs):
         self._raw = payload
         properties = payload['properties']
@@ -644,6 +647,7 @@ class Channel(AbstractChannel, base.StdChannel):
 
         def _callback(raw_message):
             message = self.Message(raw_message, channel=self)
+            message.delivery_queue = queue
             if not no_ack:
                 self.qos.append(message, message.delivery_tag)
             return callback(message)
@@ -669,6 +673,7 @@ class Channel(AbstractChannel, base.StdChannel):
         """Get message by direct access (synchronous)."""
         try:
             message = self.Message(self._get(queue), channel=self)
+            message.delivery_queue = queue
             if not no_ack:
                 self.qos.append(message, message.delivery_tag)
             return message
@@ -744,13 +749,15 @@ class Channel(AbstractChannel, base.StdChannel):
         return R
 
     def _restore(self, message):
-        """Redeliver message to its original destination."""
+        """Redeliver message to the queue it was taken from."""
+        queue = getattr(message, 'delivery_queue', None)
         delivery_info = message.delivery_info
         message = message.serializable()
         message['redelivered'] = True
-        for queue in self._lookup(
-            delivery_info['exchange'],
-                delivery_info['routing_key']):
+        # Routing again would copy the message to every bound queue.
+        queues = [queue] if queue else self._lookup(
+            delivery_info['exchange'], delivery_info['routing_key'])
+        for queue in queues:
             self._put(queue, message)
 
     def _restore_at_beginning(self, message):

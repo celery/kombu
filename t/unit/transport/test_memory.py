@@ -140,6 +140,32 @@ class test_MemoryTransport:
         assert self.q(channel).purge() == 2
         assert queue.empty()
 
+    @pytest.mark.parametrize('type', ['direct', 'topic', 'fanout'])
+    @pytest.mark.parametrize('restore', [
+        lambda message: message.reject(requeue=True),
+        lambda message: message.channel.basic_recover(requeue=True),
+    ], ids=['reject', 'recover'])
+    def test_requeue_only_to_source_queue(self, type, restore):
+        channel = self.c.channel()
+        exchange = Exchange(f'test_requeue_{type}', type=type)
+        first, second = (
+            Queue(f'test_requeue_{type}_{n}', exchange, routing_key='k',
+                  channel=channel)
+            for n in (1, 2))
+        first.declare()
+        second.declare()
+        first.purge()
+        second.purge()
+        Producer(channel).publish(
+            {'x': 1}, exchange=exchange, routing_key='k')
+
+        restore(first.get())
+
+        assert first.get() is not None
+        assert first.get() is None
+        assert second.get() is not None
+        assert second.get() is None
+
     def test_drain_events(self):
         with pytest.raises(socket.timeout):
             self.c.drain_events(timeout=0.1)
