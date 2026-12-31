@@ -46,7 +46,12 @@ class Channel(virtual.Channel):
             self.queues[queue] = Queue()
 
     def _get(self, queue, timeout=None):
-        return self._queue_for(queue).get(block=False)
+        message = self._queue_for(queue).get(block=False)
+        # Multiple queues can hold the same published envelope. Give each
+        # delivery its own tag so it occupies a separate slot in channel QoS.
+        properties = dict(message['properties'],
+                          delivery_tag=self._next_delivery_tag())
+        return dict(message, properties=properties)
 
     def _queue_for(self, queue):
         if queue not in self.queues:
