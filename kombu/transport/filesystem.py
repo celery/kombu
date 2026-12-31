@@ -281,15 +281,11 @@ class Channel(virtual.Channel):
     def _get(self, queue):
         """Get next message from `queue`."""
         queue_find = f'{queue}.msg'
-        folder = os.listdir(self.data_folder_in)
-        folder = sorted(folder)
-        while len(folder) > 0:
-            filename = folder.pop(0)
-
-            # only handle message for the requested queue
-            if filename.partition('.')[2] != queue_find:
-                continue
-
+        messages = (
+            name for name in os.listdir(self.data_folder_in)
+            if name.partition('.')[2] == queue_find
+        )
+        for filename in sorted(messages):
             if self.store_processed:
                 processed_folder = self.processed_folder
             else:

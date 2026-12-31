@@ -40,6 +40,26 @@ def managed_consumer(channel, queues=None, *args, **kwargs) -> Generator[Consume
                 q(consumer.channel).delete()
 
 
+def test_get_orders_only_messages_for_the_requested_queue(tmp_path, monkeypatch):
+    filenames = ["4_a.q.msg", "2_a.other.q.msg", "3_a.q.msg", "1_a.q.msg"]
+    processed = tmp_path / "processed"
+    processed.mkdir()
+    # The earliest matching message has already been taken by another worker.
+    for filename in filenames[:-1]:
+        (tmp_path / filename).write_text(dumps({"body": filename}))
+
+    options = {"data_folder_in": str(tmp_path), "store_processed": True,
+               "processed_folder": str(processed)}
+    with Connection(transport="filesystem", transport_options=options) as conn:
+        channel = conn.default_channel
+        monkeypatch.setattr(os, "listdir", lambda path: filenames.copy())
+        assert channel._get("q") == {"body": "3_a.q.msg"}
+        assert channel._get("q") == {"body": "4_a.q.msg"}
+        with pytest.raises(Empty):
+            channel._get("q")
+        assert (tmp_path / "2_a.other.q.msg").exists()
+
+
 @t.skip.if_win32
 class test_FilesystemTransport(WithJanitorMixin):
 
