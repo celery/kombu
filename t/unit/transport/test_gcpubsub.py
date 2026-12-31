@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import dataclasses
+import gc
 import os
 from _socket import timeout as socket_timeout
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import suppress
 from datetime import datetime, timedelta
 from queue import Empty
+from threading import Barrier, BrokenBarrierError, Lock
 from unittest.mock import ANY, MagicMock, PropertyMock, call, patch
 
 import pytest
@@ -14,9 +18,11 @@ from google.api_core.exceptions import (AlreadyExists, DeadlineExceeded,
 from google.api_core.retry import Retry
 from google.pubsub_v1.types.pubsub import Subscription
 
+from kombu import Connection, Exchange, Producer, Queue
 from kombu.transport.gcpubsub import (_ACK_MODIFY_BATCH_SIZE_DEFAULT,
-                                      AtomicCounter, Channel, QueueDescriptor,
-                                      Transport, UnackedIds)
+                                      AckDeadlineExtender, AtomicCounter,
+                                      Channel, QueueDescriptor, Transport,
+                                      UnackedIds)
 
 
 class test_UnackedIds:
@@ -78,6 +84,10 @@ def channel():
         channel.queue_name_prefix = "kombu-"
         channel.project_id = "test_project"
         channel._queue_cache = {}
+        channel._known_queues = {}
+        channel._queue_cache_lock = Lock()
+        channel._fanout_exchanges = set()
+        channel._tmp_subscriptions = set()
         channel._n_channels = MagicMock()
         channel._stop_extender = MagicMock()
         channel.subscriber = MagicMock()
@@ -97,29 +107,24 @@ def channel():
 
 class test_Channel:
     @patch('kombu.transport.gcpubsub.ThreadPoolExecutor')
-    @patch('kombu.transport.gcpubsub.threading.Event')
     @patch('kombu.transport.gcpubsub.threading.Thread')
     @patch(
         'kombu.transport.gcpubsub.Channel._get_free_channel_id',
         return_value=1,
     )
-    @patch(
-        'kombu.transport.gcpubsub.Channel._n_channels.inc',
-        return_value=1,
-    )
     def test_channel_init(
         self,
-        n_channels_in_mock,
         channel_id_mock,
         mock_thread,
-        mock_event,
         mock_executor,
     ):
         mock_connection = MagicMock()
+        mock_connection._n_channels.inc.return_value = 1
         ch = Channel(mock_connection)
         ch._n_channels.inc.assert_called_once()
         mock_thread.assert_called_once_with(
-            target=ch._extend_unacked_deadline,
+            target=Channel._extend_unacked_deadline,
+            args=(ANY,),
             daemon=True,
         )
         mock_thread.return_value.start.assert_called_once()
@@ -1278,9 +1283,8 @@ class test_Channel:
         channel._tmp_subscriptions = {'sub1', 'sub2'}
         channel._n_channels.dec.return_value = 0
 
-        with patch.object(
-            Channel._unacked_extender, 'join'
-        ) as mock_join, patch(
+        mock_join = channel.connection._unacked_extender.join
+        with patch(
             'kombu.transport.virtual.Channel.close'
         ) as mock_super_close:
             channel.close()
@@ -1295,6 +1299,325 @@ class test_Channel:
             channel._stop_extender.set.assert_called_once()
             mock_join.assert_called_once()
             mock_super_close.assert_called_once()
+
+
+class test_ConnectionState:
+    """State must not leak from one Connection to another."""
+
+    @pytest.fixture(autouse=True)
+    def clients(self, monkeypatch):
+        # Keeps _size() from creating a real monitoring client.
+        monkeypatch.setenv('PUBSUB_EMULATOR_HOST', 'localhost:0')
+        monkeypatch.setattr(Channel, '_known_queues', {}, raising=False)
+
+        def path(kind):
+            return lambda project, name: f'projects/{project}/{kind}/{name}'
+
+        with patch(
+            'kombu.transport.gcpubsub.SubscriberClient'
+        ) as subscriber, patch(
+            'kombu.transport.gcpubsub.PublisherClient'
+        ) as publisher:
+            subscriber.side_effect = lambda: MagicMock(
+                subscription_path=path('subscriptions')
+            )
+            publisher.side_effect = lambda: MagicMock(
+                topic_path=path('topics')
+            )
+            yield
+
+    @pytest.fixture
+    def connect(self):
+        connections = []
+
+        def _connect(project, **options):
+            connection = Connection(
+                f'gcpubsub://projects/{project}', transport_options=options
+            )
+            connections.append(connection)
+            return connection
+
+        yield _connect
+        for connection in connections:
+            connection.close()
+
+    def test_queue_cache_not_shared(self, connect):
+        queue = Queue('jobs', Exchange('jobs', 'direct'), routing_key='jobs')
+        first = connect('p1').channel()
+        second = connect('p2').channel()
+        queue(first).declare()
+        queue(second).declare()
+
+        Producer(first, queue.exchange, routing_key='jobs').publish('x')
+
+        topic = first.publisher.publish.call_args.args[0]
+        assert topic == 'projects/p1/topics/jobs'
+
+    def test_queue_cache_shared_by_channels_of_connection(self, connect):
+        queue = Queue('jobs', Exchange('jobs', 'direct'), routing_key='jobs')
+        connection = connect('p1')
+        first, second = connection.channel(), connection.channel()
+        queue(first).declare()
+        assert second._queue_cache is first._queue_cache
+        assert 'kombu-jobs' in second._queue_cache
+
+    @pytest.mark.parametrize('reconnect', [True, False])
+    def test_publish_to_queue_declared_earlier(self, connect, reconnect):
+        queue = Queue('early', Exchange('jobs', 'direct'), routing_key='early')
+        connection = connect('p1')
+        declaring = connection.channel()
+        queue(declaring).declare()
+        declaring._queue_cache['kombu-early'].unacked_ids.append('ack1')
+        if reconnect:
+            connection.collect()
+        else:
+            connection = connect('p1')
+        channel = connection.channel()
+
+        Producer(channel).publish('x', routing_key='early')
+
+        topic = channel.publisher.publish.call_args.args[0]
+        assert topic == 'projects/p1/topics/jobs'
+        assert len(channel._queue_cache['kombu-early'].unacked_ids) == 0
+
+    def test_queue_declared_anew_by_other_connection(self, connect):
+        first, second = connect('p1').channel(), connect('p1').channel()
+        old = Queue('moved', Exchange('old', 'direct'), routing_key='moved')
+        new = Queue('moved', Exchange('new', 'direct'), routing_key='moved')
+        old(first).declare()
+        Producer(second).publish('x', routing_key='moved')
+        old(first).delete()
+        new(first).declare()
+
+        Producer(second).publish('x', routing_key='moved')
+
+        topics = [c.args[0] for c in second.publisher.publish.call_args_list]
+        assert topics == ['projects/p1/topics/old', 'projects/p1/topics/new']
+
+    def test_delete_queue_deleted_by_other_connection(self, connect):
+        queue = Queue('gone', Exchange('jobs', 'direct'), routing_key='gone')
+        first, second = connect('p1').channel(), connect('p1').channel()
+        queue(first).declare()
+        queue(second).declare()
+        queue(first).delete()
+        second.subscriber.delete_subscription.side_effect = NotFound('gone')
+
+        queue(second).delete()
+
+        assert 'kombu-gone' not in second._queue_cache
+        with pytest.raises(KeyError):
+            Producer(connect('p1').channel()).publish('x', routing_key='gone')
+
+    def test_publish_does_not_use_queue_of_other_project(self, connect):
+        queue = Queue('mine', Exchange('jobs', 'direct'), routing_key='mine')
+        queue(connect('p1').channel()).declare()
+        with pytest.raises(KeyError):
+            Producer(connect('p2').channel()).publish('x', routing_key='mine')
+
+    def test_fanout_exchanges_not_shared(self, connect):
+        first = connect('p1').channel()
+        second = connect('p2').channel()
+        Queue('q', Exchange('events', 'fanout'))(second).declare()
+
+        properties = {
+            'delivery_info': {'exchange': 'events'}, 'delivery_mode': 2,
+        }
+        assert second._is_auto_ack(properties)
+        assert second.connection.client.channel()._is_auto_ack(properties)
+        assert not first._is_auto_ack(properties)
+
+    @pytest.mark.parametrize('same_connection', [True, False])
+    def test_close_keeps_subscriptions_of_other_channels(
+        self, connect, same_connection
+    ):
+        connection = connect('p1')
+        first = connection.channel()
+        Queue('q', Exchange('events', 'fanout'))(first).declare()
+        other = (connection if same_connection else connect('p1')).channel()
+
+        other.close()
+        other.subscriber.delete_subscription.assert_not_called()
+
+        first.close()
+        first.subscriber.delete_subscription.assert_called_once()
+
+    def test_each_connection_extends_its_own_deadlines(self, connect):
+        first = connect('p1', ack_deadline_seconds=240)
+        second = connect('p2', ack_deadline_seconds=10)
+        first.channel()
+        channel = second.channel()
+        extenders = [
+            c.transport._unacked_extender for c in (first, second)
+        ]
+        assert extenders[0] is not extenders[1]
+        assert all(extender.is_alive() for extender in extenders)
+
+        second.channel()
+        assert second.transport._unacked_extender is extenders[1]
+
+        channel.close()
+        assert extenders[1].is_alive()
+        second.close()
+        assert not extenders[1].is_alive()
+        assert extenders[0].is_alive()
+
+    def test_extender_restarts_after_last_channel_closed(self, connect):
+        connection = connect('p1')
+        connection.channel().close()
+        assert not connection.transport._unacked_extender.is_alive()
+        connection.channel()
+        assert connection.transport._unacked_extender.is_alive()
+        assert not connection.transport._stop_extender.is_set()
+
+    def test_closing_channel_twice(self, connect):
+        connection = connect('p1')
+        first, second = connection.default_channel, connection.channel()
+        extender = connection.transport._unacked_extender
+        first.close()
+        first.close()
+        assert extender.is_alive()
+
+        connection.close()
+        assert second.closed
+        assert not extender.is_alive()
+
+    def test_extender_outlives_channel_that_started_it(self, connect):
+        connection = connect('p1', ack_modify_batch_size=5)
+        first, second = connection.channel(), connection.channel()
+        extender = AckDeadlineExtender(first)
+        first.close()
+        Queue('late', Exchange('jobs', 'direct'))(second).declare()
+        second._queue_cache['kombu-late'].unacked_ids.append('ack1')
+
+        extender._stop_extender = MagicMock()
+        extender._stop_extender.wait.side_effect = [False, True]
+        Channel._extend_unacked_deadline(extender)
+
+        extender.subscriber.modify_ack_deadline.assert_called_once()
+
+    def test_extender_stops_when_connection_is_dropped(self):
+        connection = Connection('gcpubsub://projects/p1')
+        connection.channel()
+        extender = connection.transport._unacked_extender
+        del connection
+        gc.collect()
+        extender.join(timeout=5)
+        assert not extender.is_alive()
+
+    def test_second_binding_keeps_unacked_messages(self, connect):
+        exchange = Exchange('jobs', 'direct')
+        channel = connect('p1').channel()
+        Queue('again', exchange, routing_key='a')(channel).declare()
+        channel._queue_cache['kombu-again'].unacked_ids.append('ack1')
+        Queue('again', exchange, routing_key='b')(channel).declare()
+        assert list(channel._queue_cache['kombu-again'].unacked_ids) == ['ack1']
+
+    def test_other_subscription_drops_unacked_messages(self, connect):
+        first, second = connect('p1').channel(), connect('p1').channel()
+        Queue('swap', Exchange('direct', 'direct'))(first).declare()
+        first._queue_cache['kombu-swap'].unacked_ids.append('ack1')
+        # A fanout queue has a subscription of its own.
+        with patch.object(second, '_create_topic') as create_topic:
+            create_topic.return_value = 'projects/p1/topics/direct'
+            Queue('swap', Exchange('fanout', 'fanout'))(second).declare()
+
+        qdesc = first._get_queue_descriptor('kombu-swap')
+
+        assert qdesc.subscription_path != (
+            'projects/p1/subscriptions/kombu-swap'
+        )
+        assert len(qdesc.unacked_ids) == 0
+
+    def test_concurrent_first_use_shares_unacked_messages(self, connect):
+        Queue('race', Exchange('jobs', 'direct'))(
+            connect('p1').channel()
+        ).declare()
+        channel = connect('p1').channel()
+        replace, barrier = dataclasses.replace, Barrier(2)
+
+        def slow_replace(*args, **kwargs):
+            # Both threads get here together, unless one holds the lock.
+            with suppress(BrokenBarrierError):
+                barrier.wait(timeout=0.2)
+            return replace(*args, **kwargs)
+
+        with patch(
+            'kombu.transport.gcpubsub.dataclasses.replace', slow_replace
+        ), ThreadPoolExecutor(2) as pool:
+            first, second = pool.map(
+                channel._get_queue_descriptor, ['kombu-race'] * 2
+            )
+        assert first.unacked_ids is second.unacked_ids
+
+    def test_extender_survives_queue_declared_meanwhile(self, connect):
+        channel = connect('p1').channel()
+        for name in ('one', 'two'):
+            Queue(name, Exchange('jobs', 'direct'))(channel).declare()
+            channel._queue_cache[f'kombu-{name}'].unacked_ids.append(name)
+        extender = AckDeadlineExtender(channel)
+        extender._stop_extender = MagicMock()
+        extender._stop_extender.wait.side_effect = [False, True]
+        extender.subscriber.modify_ack_deadline.side_effect = lambda **_: (
+            Queue('new', Exchange('jobs', 'direct'))(channel).declare()
+        )
+
+        Channel._extend_unacked_deadline(extender)
+
+        assert extender.subscriber.modify_ack_deadline.call_count == 2
+
+    def test_use_queue_declared_by_other_connection(self, connect):
+        queue = Queue('theirs', Exchange('jobs', 'direct'))
+        path = 'projects/p1/subscriptions/kombu-theirs'
+        queue(connect('p1').channel()).declare()
+
+        def channel():
+            channel = connect('p1').channel()
+            channel.subscriber.pull.return_value.received_messages = []
+            return channel
+
+        ch = channel()
+        with pytest.raises(Empty):
+            ch._get('theirs')
+        assert ch.subscriber.pull.call_args.kwargs['request'][
+            'subscription'] == path
+        ch = channel()
+        with pytest.raises(Empty):
+            ch._get_bulk('theirs', timeout=1)
+        assert ch.subscriber.pull.call_args.kwargs['request'][
+            'subscription'] == path
+        assert channel()._size('theirs') == -1
+        ch = channel()
+        ch._purge('theirs')
+        assert ch.subscriber.seek.call_args.kwargs['request'][
+            'subscription'] == path
+        ch = channel()
+        ch._delete('theirs')
+        ch.subscriber.delete_subscription.assert_called_once_with(
+            request={'subscription': path})
+
+    def test_delete_queue_already_gone_on_server(self, connect):
+        queue = Queue('expired', Exchange('jobs', 'direct'))
+        channel = connect('p1').channel()
+        queue(channel).declare()
+        channel.subscriber.delete_subscription.side_effect = NotFound('gone')
+        queue(channel).delete()
+        assert 'kombu-expired' not in channel._queue_cache
+
+    def test_publish_to_queue_deleted_by_other_connection(self, connect):
+        queue = Queue('dead', Exchange('jobs', 'direct'), routing_key='dead')
+        first, second = connect('p1').channel(), connect('p1').channel()
+        queue(first).declare()
+        queue(second).declare()
+        queue(first).delete()
+        with pytest.raises(KeyError):
+            Producer(second).publish('x', routing_key='dead')
+        assert second._size('dead') == 0
+
+    def test_fanout_queue_declared_by_other_connection(self, connect):
+        first, second = connect('p1').channel(), connect('p1').channel()
+        Queue('q', Exchange('events', 'fanout'))(first).declare()
+        assert second._get_queue_descriptor('kombu-q')
+        assert 'events' in second._fanout_exchanges
 
 
 @pytest.fixture
