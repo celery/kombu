@@ -155,8 +155,13 @@ class Hub:
     def reset(self):
         # Unlike close(), keeps the waker: closing it could race with
         # another thread's write.
+        was_current = _current_loop is self
         self._close()
         self._create_poller()
+        # The hub stays in use, so it has to stay the current loop: the SQS
+        # channel built after a reconnect looks it up to start polling.
+        if was_current:
+            set_event_loop(self)
 
     def _create_poller(self):
         self._poller = poll()

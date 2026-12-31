@@ -785,6 +785,29 @@ class test_Hub:
         finally:
             set_event_loop(prev_loop)
 
+    def test_reset_keeps_global_event_loop(self):
+        prev_loop = get_event_loop()
+        hub = Hub()
+        try:
+            set_event_loop(hub)
+            hub.reset()
+            assert get_event_loop() is hub
+        finally:
+            hub.close()
+            set_event_loop(prev_loop)
+
+    def test_reset_does_not_take_over_event_loop(self):
+        prev_loop = get_event_loop()
+        current, other = Hub(), Hub()
+        try:
+            set_event_loop(current)
+            other.reset()
+            assert get_event_loop() is current
+        finally:
+            current.close()
+            other.close()
+            set_event_loop(prev_loop)
+
     def test_close_does_not_clear_other_event_loop(self):
         # Test that closing a hub doesn't clear the global event loop if it's a different one
         prev_loop = get_event_loop()
