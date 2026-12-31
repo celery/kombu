@@ -66,6 +66,30 @@ class test_MemoryTransport:
         assert self.q3(self.c).get() is None
         assert self.q4(self.c).get() is None
 
+    @pytest.mark.parametrize('exchange_type', ['fanout', 'direct', 'topic'])
+    def test_bound_queues_have_independent_deliveries(self, exchange_type):
+        channel = self.c.channel()
+        exchange = Exchange(f'multi-{exchange_type}', type=exchange_type)
+        queues = [
+            Queue(f'{exchange.name}-{i}', exchange, routing_key='work')(channel)
+            for i in range(2)
+        ]
+        Producer(channel, exchange).publish(
+            'task', routing_key='work', declare=list(queues),
+        )
+        channel.basic_qos(prefetch_count=2)
+        first, second = (queue.get() for queue in queues)
+        try:
+            assert not channel.qos.can_consume()
+            assert first.delivery_tag != second.delivery_tag
+            first.ack()
+            assert channel.qos.can_consume()
+            assert channel.qos.get(second.delivery_tag) is second
+        finally:
+            if not first.acknowledged:
+                first.ack()
+            second.ack()
+
     def test_produce_consume(self):
         channel = self.c.channel()
         producer = Producer(channel, self.e)
