@@ -580,9 +580,6 @@ class test_SQSReconnectAfterHubReset:
         # timeout; wait that receive out so the message goes to the new
         # consumer.
         time.sleep(wait_time_seconds + 0.5)
-        # reset() also clears the global event loop (#2768), which the new
-        # channel reads its hub from; restore it so only #2777 is under test.
-        kombu.asynchronous.set_event_loop(hub)
         # Like asynloop on restart, poll through a new loop: the old one is
         # bound to the poller that reset() closed.
         loop = hub.create_loop()
