@@ -28,8 +28,8 @@ Examples
     # PostgreSQL with default driver
     sqla+postgresql://scott:tiger@localhost/mydatabase
 
-    # PostgreSQL with psycopg2 driver
-    sqla+postgresql+psycopg2://scott:tiger@localhost/mydatabase
+    # PostgreSQL with psycopg driver
+    sqla+postgresql+psycopg://scott:tiger@localhost/mydatabase
 
     # PostgreSQL with pg8000 driver
     sqla+postgresql+pg8000://scott:tiger@localhost/mydatabase
