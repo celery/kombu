@@ -51,6 +51,7 @@ import datetime
 import os
 import string
 import threading
+import weakref
 from _socket import gethostname
 from _socket import timeout as socket_timeout
 from concurrent.futures import (FIRST_COMPLETED, Future, ThreadPoolExecutor,
@@ -167,6 +168,27 @@ class QueueDescriptor:
     subscription_id: str
     subscription_path: str  # projects/{project_id}/subscriptions/{subscription_id}
     unacked_ids: UnackedIds = dataclasses.field(default_factory=UnackedIds)
+    fanout_exchange: str | None = None
+    declared: bool = False  # i.e. also in Channel._known_queues
+
+
+class AckDeadlineExtender:
+    """State of the thread extending the ack deadlines of one Connection.
+
+    Must not refer to a channel or to the transport: the thread would keep a
+    Connection that was dropped without being closed alive forever.
+    """
+
+    def __init__(self, channel: Channel):
+        self._min_ack_deadline = channel._min_ack_deadline
+        self._stop_extender = channel._stop_extender
+        self._queue_cache = channel._queue_cache
+        self.ack_deadline_seconds = channel.ack_deadline_seconds
+        self.ack_modify_batch_size = channel.ack_modify_batch_size
+
+    @cached_property
+    def subscriber(self):
+        return SubscriberClient()
 
 
 class Channel(virtual.Channel):
@@ -182,26 +204,33 @@ class Channel(virtual.Channel):
     default_enable_exactly_once_delivery = False
 
     _min_ack_deadline = 10
-    _fanout_exchanges = set()
-    _unacked_extender: threading.Thread = None
-    _stop_extender = threading.Event()
-    _n_channels = AtomicCounter()
-    _queue_cache: dict[str, QueueDescriptor] = {}
-    _tmp_subscriptions: set[str] = set()
+    # Last known descriptor of every queue, by project and queue name. Lets a
+    # Connection use a queue it did not declare itself, e.g. after a reconnect.
+    _known_queues: dict[tuple[str, str], QueueDescriptor] = {}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # Shared by the channels of one Connection, see Transport.__init__.
+        self._queue_cache = self.connection._queue_cache
+        self._queue_cache_lock = self.connection._queue_cache_lock
+        self._fanout_exchanges = self.connection._fanout_exchanges
+        self._n_channels = self.connection._n_channels
+        self._stop_extender = self.connection._stop_extender
+        # Deleted on close, so only what this channel created itself.
+        self._tmp_subscriptions: set[str] = set()
+
         self.pool = ThreadPoolExecutor()
         logger.info('new GCP pub/sub channel: %s', self.conninfo.hostname)
 
         self.project_id = Transport.parse_uri(self.conninfo.hostname)
         if self._n_channels.inc() == 1:
-            Channel._unacked_extender = threading.Thread(
-                target=self._extend_unacked_deadline,
+            self.connection._unacked_extender = threading.Thread(
+                target=Channel._extend_unacked_deadline,
+                args=(AckDeadlineExtender(self),),
                 daemon=True,
             )
             self._stop_extender.clear()
-            Channel._unacked_extender.start()
+            self.connection._unacked_extender.start()
 
     def entity_name(self, name: str, table=CHARS_REPLACE_TABLE) -> str:
         """Format AMQP queue name into a valid Pub/Sub queue name."""
@@ -209,6 +238,39 @@ class Channel(virtual.Channel):
             name = self.queue_name_prefix + name
 
         return str(safe_str(name)).translate(table)
+
+    def _get_queue_descriptor(self, queue: str) -> QueueDescriptor | None:
+        qdesc = self._queue_cache.get(queue)
+        known = self._known_queues.get((self.project_id, queue))
+        if known is None:
+            if qdesc is not None and qdesc.declared:
+                # Deleted by another Connection.
+                self._queue_cache.pop(queue, None)
+                return None
+        elif (
+            qdesc is None
+            or qdesc.topic_path != known.topic_path
+            or qdesc.subscription_path != known.subscription_path
+        ):
+            # Declared, or declared anew, by another Connection.
+            qdesc = self._cache_queue(known)
+        return qdesc
+
+    def _cache_queue(self, qdesc: QueueDescriptor) -> QueueDescriptor:
+        # Unacked messages belong to the Connection that got them, and stay
+        # valid when the queue is declared again.
+        path = qdesc.subscription_path
+        with self._queue_cache_lock:
+            previous = self._queue_cache.get(qdesc.name)
+            if previous and previous.subscription_path == path:
+                unacked_ids = previous.unacked_ids
+            else:
+                unacked_ids = UnackedIds()
+            qdesc = dataclasses.replace(qdesc, unacked_ids=unacked_ids)
+            self._queue_cache[qdesc.name] = qdesc
+        if qdesc.fanout_exchange:
+            self._fanout_exchanges.add(qdesc.fanout_exchange)
+        return qdesc
 
     def _queue_bind(self, exchange, routing_key, pattern, queue):
         exchange_type = self.typeof(exchange).type
@@ -250,7 +312,6 @@ class Channel(virtual.Channel):
                 self.project_id, uniq_sub_name
             )
             self._tmp_subscriptions.add(subscription_path)
-            self._fanout_exchanges.add(exchange)
             message_retention_duration = 600
         else:
             raise NotImplementedError(
@@ -270,8 +331,10 @@ class Channel(virtual.Channel):
             topic_path=exchange_topic,
             subscription_id=queue,
             subscription_path=subscription_path,
+            fanout_exchange=exchange if exchange_type == 'fanout' else None,
+            declared=True,
         )
-        self._queue_cache[queue] = qdesc
+        self._known_queues[self.project_id, queue] = self._cache_queue(qdesc)
 
     def _create_topic(
         self,
@@ -378,18 +441,23 @@ class Channel(virtual.Channel):
         """Delete a queue by name."""
         queue = self.entity_name(queue)
         logger.info('deleting queue: %s', queue)
-        qdesc = self._queue_cache.get(queue)
+        qdesc = self._get_queue_descriptor(queue)
         if not qdesc:
             return
-        self.subscriber.delete_subscription(
-            request={"subscription": qdesc.subscription_path}
-        )
+        # Another Connection may have deleted it already.
+        with suppress(NotFound):
+            self.subscriber.delete_subscription(
+                request={"subscription": qdesc.subscription_path}
+            )
         self._queue_cache.pop(queue, None)
+        self._known_queues.pop((self.project_id, queue), None)
 
     def _put(self, queue, message, **kwargs):
         """Put a message onto the queue."""
         queue = self.entity_name(queue)
-        qdesc = self._queue_cache[queue]
+        qdesc = self._get_queue_descriptor(queue)
+        if not qdesc:
+            raise KeyError(queue)
         routing_key = self._get_routing_key(message)
         logger.debug(
             'putting message to queue: %s, topic: %s, routing_key: %s',
@@ -424,7 +492,9 @@ class Channel(virtual.Channel):
     def _get(self, queue: str, timeout: float = None):
         """Retrieves a single message from a queue."""
         queue = self.entity_name(queue)
-        qdesc = self._queue_cache[queue]
+        qdesc = self._get_queue_descriptor(queue)
+        if not qdesc:
+            raise KeyError(queue)
         try:
             response = self.subscriber.pull(
                 request={
@@ -476,7 +546,9 @@ class Channel(virtual.Channel):
     def _get_bulk(self, queue: str, timeout: float):
         """Retrieves bulk of messages from a queue."""
         prefixed_queue = self.entity_name(queue)
-        qdesc = self._queue_cache[prefixed_queue]
+        qdesc = self._get_queue_descriptor(prefixed_queue)
+        if not qdesc:
+            raise KeyError(prefixed_queue)
         max_messages = self._get_max_messages_estimate()
         if not max_messages:
             raise Empty()
@@ -556,13 +628,13 @@ class Channel(virtual.Channel):
         an exact API.
         """
         queue = self.entity_name(queue)
-        if queue not in self._queue_cache:
+        qdesc = self._get_queue_descriptor(queue)
+        if not qdesc:
             return 0
 
         if os.getenv("PUBSUB_EMULATOR_HOST"):
             # Pub/Sub emulator does not support monitoring API.
             return -1
-        qdesc = self._queue_cache[queue]
         result = query.Query(
             self.monitor,
             self.project_id,
@@ -593,8 +665,9 @@ class Channel(virtual.Channel):
         logger.debug('ack message. queue: %s ack_id: %s', queue, ack_id)
         subscription_path = pubsub_message['subscription_path']
         self._do_ack([ack_id], subscription_path)
-        qdesc = self._queue_cache[queue]
-        qdesc.unacked_ids.remove(ack_id)
+        qdesc = self._queue_cache.get(queue)
+        if qdesc:
+            qdesc.unacked_ids.remove(ack_id)
         super().basic_ack(delivery_tag)
 
     def _do_ack(self, ack_ids: list[str], subscription_path: str):
@@ -606,7 +679,7 @@ class Channel(virtual.Channel):
     def _purge(self, queue: str):
         """Delete all current messages in a queue."""
         queue = self.entity_name(queue)
-        qdesc = self._queue_cache.get(queue)
+        qdesc = self._get_queue_descriptor(queue)
         if not qdesc:
             return
 
@@ -627,8 +700,9 @@ class Channel(virtual.Channel):
         )
         min_deadline_sleep = self._min_ack_deadline / 2
         sleep_time = max(min_deadline_sleep, self.ack_deadline_seconds / 4)
+        batch_size = self.ack_modify_batch_size
         while not self._stop_extender.wait(sleep_time):
-            for qdesc in self._queue_cache.values():
+            for qdesc in list(self._queue_cache.values()):
                 if len(qdesc.unacked_ids) == 0:
                     logger.debug(
                         'thread [%s]: no unacked messages for %s',
@@ -644,7 +718,6 @@ class Channel(virtual.Channel):
                     len(ack_ids),
                     ack_ids,
                 )
-                batch_size = self.ack_modify_batch_size
                 for i in range(0, len(ack_ids), batch_size):
                     batch = ack_ids[i:i + batch_size]
                     try:
@@ -758,6 +831,8 @@ class Channel(virtual.Channel):
 
     def close(self):
         """Close the channel."""
+        if self.closed:
+            return
         logger.debug('closing channel')
         while self._tmp_subscriptions:
             sub = self._tmp_subscriptions.pop()
@@ -768,7 +843,7 @@ class Channel(virtual.Channel):
                 )
         if not self._n_channels.dec():
             self._stop_extender.set()
-            Channel._unacked_extender.join()
+            self.connection._unacked_extender.join()
         super().close()
 
     @staticmethod
@@ -814,6 +889,17 @@ class Transport(virtual.Transport):
         super().__init__(client, **kwargs)
         self._pool = ThreadPoolExecutor()
         self._get_bulk_future_to_queue: dict[Future, str] = dict()
+        # Scoped to this Connection: its channels share them, but a Connection
+        # to another project, or with other options, must not. The ack deadline
+        # extender walks the queue cache, so there is one per Connection too.
+        self._queue_cache: dict[str, QueueDescriptor] = {}
+        self._queue_cache_lock = Lock()
+        self._fanout_exchanges: set[str] = set()
+        self._n_channels = AtomicCounter()
+        self._stop_extender = threading.Event()
+        self._unacked_extender: threading.Thread | None = None
+        # In case the Connection is dropped without being closed.
+        weakref.finalize(self, self._stop_extender.set)
 
     def driver_version(self):
         return package_version.__version__
