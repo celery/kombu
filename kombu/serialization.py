@@ -249,17 +249,24 @@ class SerializerRegistry:
         """
         content_type = (bytes_to_str(content_type) if content_type
                         else 'application/data')
+        # A content type can have MIME parameters, e.g.
+        # "application/json; charset=utf-8": use the exact type if it's
+        # registered or accepted, and the type without them otherwise.
+        base_type = content_type.split(';', 1)[0].strip()
+        content_types = (content_type, base_type)
         if accept is not None:
-            if content_type not in _trusted_content \
-                    and content_type not in accept:
+            if not any(ctype in _trusted_content or ctype in accept
+                       for ctype in content_types):
                 raise self._for_untrusted_content(content_type, 'untrusted')
         else:
-            if content_type in self._disabled_content_types and not force:
+            if not force and any(ctype in self._disabled_content_types
+                                 for ctype in content_types):
                 raise self._for_untrusted_content(content_type, 'disabled')
         content_encoding = (content_encoding or 'utf-8').lower()
 
         if data:
-            decode = self._decoders.get(content_type)
+            decode = (self._decoders.get(content_type) or
+                      self._decoders.get(base_type))
             if decode:
                 with _reraise_errors(DecodeError):
                     return decode(data)
