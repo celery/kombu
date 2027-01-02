@@ -721,6 +721,164 @@ class test_Connection:
         # Same budget as connection errors: 1 try plus max_retries.
         assert tries == 4
 
+    def test_ensure_uses_transport_options(self):
+        class _ConnectionError(Exception):
+            pass
+
+        class _Transport(Transport):
+            recoverable_connection_errors = (_ConnectionError,)
+            recoverable_channel_errors = ()
+
+        errback = Mock()
+        conn = Connection(
+            transport=_Transport,
+            transport_options={
+                'max_retries': 2,
+                'interval_start': 0,
+                'interval_step': 0.2,
+                'interval_max': 0.5,
+                'errback': errback,
+            },
+        )
+        tries = 0
+
+        def publish():
+            nonlocal tries
+            tries += 1
+            raise _ConnectionError('broker stopped')
+
+        with patch.object(conn, '_ensure_connection') as mock_ensure_conn, \
+                patch.object(conn, 'collect'):
+            conn._default_channel = Mock()
+            ensured = conn.ensure(Mock(), publish)
+            with pytest.raises(OperationalError):
+                ensured()
+
+        assert tries == 3
+        assert errback.call_count == 2
+        assert mock_ensure_conn.call_args_list[0].args == (
+            errback, 2, 0, 0.2, 0.5,
+        )
+        assert mock_ensure_conn.call_args_list[0].kwargs == {
+            'reraise_as_library_errors': False,
+        }
+        assert mock_ensure_conn.call_args_list[2].args == (
+            errback, 1, 0, 0.2, 0.5,
+        )
+
+    def test_ensure_transport_options_zero_max_retries(self):
+        class _ConnectionError(Exception):
+            pass
+
+        class _Transport(Transport):
+            recoverable_connection_errors = (_ConnectionError,)
+            recoverable_channel_errors = ()
+
+        conn = Connection(
+            transport=_Transport,
+            transport_options={'max_retries': 0},
+        )
+        tries = 0
+
+        def publish():
+            nonlocal tries
+            tries += 1
+            raise _ConnectionError('broker stopped')
+
+        with patch.object(conn, '_ensure_connection') as mock_ensure_conn:
+            ensured = conn.ensure(Mock(), publish)
+            with pytest.raises(OperationalError):
+                ensured()
+
+        assert tries == 1
+        mock_ensure_conn.assert_not_called()
+
+    def test_ensure_explicit_args_override_transport_options(self):
+        class _ConnectionError(Exception):
+            pass
+
+        class _Transport(Transport):
+            recoverable_connection_errors = (_ConnectionError,)
+            recoverable_channel_errors = ()
+
+        default_errback = Mock()
+        conn = Connection(
+            transport=_Transport,
+            transport_options={
+                'max_retries': 0,
+                'interval_start': 0.2,
+                'interval_step': 0.3,
+                'interval_max': 0.4,
+                'errback': default_errback,
+            },
+        )
+        tries = 0
+
+        def publish():
+            nonlocal tries
+            tries += 1
+            if tries <= 2:
+                raise _ConnectionError('broker stopped')
+            return 'ok'
+
+        with patch.object(conn, '_ensure_connection') as mock_ensure_conn, \
+                patch.object(conn, 'collect'):
+            conn._default_channel = Mock()
+            ensured = conn.ensure(
+                Mock(),
+                publish,
+                errback=None,
+                max_retries=None,
+                interval_start=1,
+                interval_step=1,
+                interval_max=1,
+            )
+            assert ensured() == 'ok'
+
+        assert tries == 3
+        default_errback.assert_not_called()
+        assert mock_ensure_conn.call_args_list[0].args == (
+            None, None, 1, 1, 1,
+        )
+
+    def test_maybe_declare_retry_respects_transport_options(self):
+        from kombu import Exchange, Queue
+        from kombu.common import maybe_declare
+
+        class _ConnectionError(Exception):
+            pass
+
+        class _Transport(Transport):
+            recoverable_connection_errors = (_ConnectionError,)
+            recoverable_channel_errors = ()
+
+        conn = Connection(
+            transport=_Transport,
+            transport_options={
+                'max_retries': 2,
+                'interval_start': 0,
+                'interval_step': 0,
+                'interval_max': 0,
+            },
+        )
+        channel = conn.channel()
+        queue = Queue('test_q', Exchange('test_ex')).bind(channel)
+        calls = 0
+
+        def fail_declare(channel=None):
+            nonlocal calls
+            calls += 1
+            raise _ConnectionError('broker down')
+
+        with patch.object(queue, 'declare', side_effect=fail_declare), \
+                patch.object(conn, '_ensure_connection'), \
+                patch.object(conn, 'collect'):
+            conn._default_channel = channel
+            with pytest.raises(OperationalError):
+                maybe_declare(queue, retry=True)
+
+        assert calls == 3
+
     def test_autoretry(self):
         myfun = Mock()
 
