@@ -56,7 +56,7 @@ class ConsumerMixin:
                 task_queue = Queue('tasks', Exchange('tasks'), 'tasks')
 
                 def __init__(self, connection):
-                    self.connection = None
+                    self.connection = connection
 
                 def get_consumers(self, Consumer, channel):
                     return [Consumer(queues=[self.task_queue],
@@ -269,7 +269,7 @@ class ConsumerProducerMixin(ConsumerMixin):
                 def get_consumers(self, Consumer, channel):
                     return [Consumer(queues=Queue('foo'),
                                      on_message=self.handle_message,
-                                     accept='application/json',
+                                     accept=['application/json'],
                                      prefetch_count=10)]
 
                 def handle_message(self, message):
@@ -280,6 +280,7 @@ class ConsumerProducerMixin(ConsumerMixin):
                         correlation_id=message.properties['correlation_id'],
                         retry=True,
                     )
+                    message.ack()
     """
 
     _producer_connection = None
