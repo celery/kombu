@@ -43,6 +43,8 @@ if TYPE_CHECKING:
 
 __all__ = ('Connection', 'ConnectionPool', 'ChannelPool')
 
+_UNSET = object()
+
 logger = get_logger(__name__)
 
 roundrobin_failover = cycle
@@ -559,9 +561,9 @@ class Connection:
             self._default_channel = None
         self.maybe_close_channel(default_channel)
 
-    def ensure(self, obj, fun, errback=None, max_retries=None,
-               interval_start=1, interval_step=1, interval_max=1,
-               on_revive=None, retry_errors=None):
+    def ensure(self, obj, fun, errback=_UNSET, max_retries=_UNSET,
+               interval_start=_UNSET, interval_step=_UNSET,
+               interval_max=_UNSET, on_revive=None, retry_errors=None):
         """Ensure operation completes.
 
         Regardless of any channel/connection errors occurring.
@@ -621,6 +623,17 @@ class Connection:
             ...                       errback=errback, max_retries=3)
             >>> publish({'hello': 'world'}, routing_key='dest')
         """
+        failover_opts = self._extract_failover_opts()
+        if errback is _UNSET:
+            errback = failover_opts.get('errback')
+        if max_retries is _UNSET:
+            max_retries = failover_opts.get('max_retries')
+        if interval_start is _UNSET:
+            interval_start = failover_opts.get('interval_start', 1)
+        if interval_step is _UNSET:
+            interval_step = failover_opts.get('interval_step', 1)
+        if interval_max is _UNSET:
+            interval_max = failover_opts.get('interval_max', 1)
         if retry_errors is None:
             retry_errors = tuple()
 
